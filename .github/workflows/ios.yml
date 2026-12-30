@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: wujie-ios-main
+  group: wujie-ios-26-main
   cancel-in-progress: true
 jobs:
   device:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -34,5 +34,6 @@ jobs:
       - name: Run SwiftUI host tests on an iPhone simulator
         run: |
           set -eo pipefail
-          phone=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r,ds in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if ".iOS-" in r for d in ds if d["name"].startswith("iPhone")))')
+          xcodebuild -project Wujie.xcodeproj -scheme Wujie -showdestinations > "$RUNNER_TEMP/targets.txt"
+          phone=$(python3 -c 'import re,sys; print(next(m[1] for line in sys.stdin if "platform:iOS Simulator" in line and "name:iPhone" in line and "error:" not in line for m in [re.search(r"\bid:\s*([a-fA-F0-9-]{36})",line)] if m))' < "$RUNNER_TEMP/targets.txt")
           xcodebuild -project Wujie.xcodeproj -scheme Wujie -destination "platform=iOS Simulator,id=$phone" -derivedDataPath "$PWD/build/Simulator" -parallel-testing-enabled NO test

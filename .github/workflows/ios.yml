@@ -1,0 +1,38 @@
+name: Wujie iOS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wujie-ios-main
+  cancel-in-progress: true
+jobs:
+  device:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check tools
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+      - name: Test local preset engine
+        run: swift test --package-path PresetKit
+      - name: Build and validate an unsigned arm64 IPA
+        run: bash Scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Wujie-iOS-unsigned
+          path: build/Wujie-1.0.0-b1-unsigned.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Run SwiftUI host tests on an iPhone simulator
+        run: |
+          set -eo pipefail
+          phone=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for r,ds in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if ".iOS-" in r for d in ds if d["name"].startswith("iPhone")))')
+          xcodebuild -project Wujie.xcodeproj -scheme Wujie -destination "platform=iOS Simulator,id=$phone" -derivedDataPath "$PWD/build/Simulator" -parallel-testing-enabled NO test

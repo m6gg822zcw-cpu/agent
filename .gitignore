@@ -1,0 +1,12 @@
+.DS_Store
+.build/
+.swiftpm/
+Resources/Pets/*.webp
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+*.ipa
+*.sqlite*
+*.mobileprovision
+.env*
+build/

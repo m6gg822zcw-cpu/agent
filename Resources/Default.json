@@ -1,0 +1,88 @@
+{
+  "schema": "wujie.presets/1.1",
+  "label": "无界",
+  "activeProfile": "blank",
+  "profiles": {
+    "blank": {
+      "label": "空白身份",
+      "identity": "",
+      "instructions": [],
+      "source": null,
+      "memory": {
+        "read": true,
+        "write": "onCommit",
+        "match": [
+          "project",
+          "session",
+          "branch",
+          "audience"
+        ],
+        "role": "system",
+        "template": "{{records}}"
+      },
+      "history": {
+        "slot": "chatHistory",
+        "current": "{{text}}",
+        "previous": "{{text}}"
+      },
+      "tools": {
+        "default": "auto",
+        "overrides": {
+          "memory_save": "ask",
+          "external_api": "ask"
+        }
+      },
+      "limits": {
+        "modelCalls": null,
+        "toolCalls": null,
+        "responseTokens": null,
+        "spend": null
+      },
+      "retry": {
+        "uncertainExternalResult": "queryReceipt",
+        "onConfirmedFailure": "manual"
+      }
+    },
+    "roleplay": {
+      "label": "角色扮演",
+      "identity": "以{{char}}的身份与{{user}}互动。用动作、对白和周围环境呈现场景。角色只依据亲历或已知信息行动，给对方留下选择与回应的空间。",
+      "instructions": [],
+      "source": null,
+      "memory": {
+        "read": true,
+        "write": "onCommit",
+        "match": [
+          "project",
+          "session",
+          "branch",
+          "audience"
+        ],
+        "role": "system",
+        "template": "{{records}}"
+      },
+      "history": {
+        "slot": "chatHistory",
+        "current": "{{text}}",
+        "previous": "{{text}}"
+      },
+      "tools": {
+        "default": "auto",
+        "overrides": {
+          "memory_save": "ask",
+          "external_api": "ask"
+        }
+      },
+      "limits": {
+        "modelCalls": null,
+        "toolCalls": null,
+        "responseTokens": null,
+        "spend": null
+      },
+      "retry": {
+        "uncertainExternalResult": "queryReceipt",
+        "onConfirmedFailure": "manual"
+      }
+    }
+  },
+  "sources": {}
+}

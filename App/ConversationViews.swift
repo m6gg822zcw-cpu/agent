@@ -46,13 +46,21 @@ struct MessageView:View {
                 Text(line.text).lineSpacing(4).textSelection(.enabled)
                     .padding(.horizontal,15).padding(.vertical,12)
                     .foregroundColor(.white)
-                    .background(Ink.jade.opacity(0.94),in:RoundedRectangle(cornerRadius:18,style:.continuous))
+                    .background(StudioPalette.gradient,in:RoundedRectangle(cornerRadius:18,style:.continuous))
                     .padding(.leading,42)
                 if line.draft {
                     Text(isRunning ? "处理中" : "草稿 · 点按可重新编辑")
                         .font(.caption).foregroundStyle(.secondary).onTapGesture {if !isRunning {onReuse()}}
                 }
             } else {
+                HStack(spacing:6) {
+                    Image(systemName:"sparkles").foregroundStyle(StudioPalette.gradient)
+                    Text("无界").font(.subheadline.weight(.semibold))
+                    if !line.sources.isEmpty {
+                        Text("·").foregroundStyle(.tertiary)
+                        Label("\(line.sources.count) 条来源",systemImage:"globe").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.padding(.bottom,4)
                 ForEach(ReplyBlock.split(line.text)) { piece in
                     if let name = piece.heading {
                         DisclosureGroup {
@@ -62,9 +70,10 @@ struct MessageView:View {
                             Text(name).font(.subheadline.weight(.semibold))
                         }.padding(12).background(.thinMaterial,in:RoundedRectangle(cornerRadius:13))
                     } else {
-                        Text(piece.body).font(.system(.body,design:.serif)).lineSpacing(7).textSelection(.enabled)
+                        Text(piece.body).font(.body).lineSpacing(7).textSelection(.enabled)
                     }
                 }
+                if !line.sources.isEmpty { SourceList(sources:line.sources) }
                 HStack(spacing:18) {
                     Button {UIPasteboard.general.string=line.text} label:{Image(systemName:"doc.on.doc")}
                         .accessibilityLabel("复制原文")
@@ -126,6 +135,7 @@ struct ConversationList:View {
                 }
             }
         }
+        .scrollContentBackground(.hidden).background(StudioBackdrop())
         .navigationTitle("历史对话").searchable(text:$query,prompt:"查找对话或正文")
         .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成"){dismiss()} } }
         .alert("删除这段对话？",isPresented:Binding(get:{deleting != nil},set:{if !$0 {deleting=nil}}),presenting:deleting) { item in
@@ -157,6 +167,7 @@ struct QuickMemory:View {
             }
             if let problem {Text(problem).foregroundColor(.red)}
         }
+        .scrollContentBackground(.hidden).background(StudioBackdrop())
         .navigationTitle("记一笔").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement:.cancellationAction){Button("取消"){dismiss()}}
@@ -197,6 +208,11 @@ struct RunView:View {
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
+                HStack(spacing:9) {
+                    Image(systemName:"waveform.path.ecg").foregroundStyle(.white).font(.system(size:17, weight:.semibold))
+                        .frame(width:35,height:35).background(StudioPalette.gradient,in:Circle())
+                    Text("任务轨迹").font(.subheadline.weight(.semibold)).foregroundStyle(jade)
+                }
                 Text(hasTask ? archive.current.title : "等待新任务")
                     .font(.system(.title,design:.serif).weight(.bold)).lineLimit(3)
                 if hasTask {
@@ -213,6 +229,14 @@ struct RunView:View {
                                 .foregroundColor(jade)
                             Text(run.logs[i]).frame(maxWidth:.infinity,alignment:.leading)
                         }
+                    }
+                    if !run.queries.isEmpty {
+                        Divider()
+                        Label("搜索记录",systemImage:"globe").font(.headline)
+                        ForEach(run.queries.indices, id:\.self) { i in
+                            Text(run.queries[i]).font(.callout).textSelection(.enabled)
+                        }
+                        if !run.sources.isEmpty {SourceList(sources:run.sources)}
                     }
                     if let issue=run.issue { Text(issue).font(.callout).foregroundColor(Ink.ruby) }
                     if !run.preview.isEmpty {
@@ -236,23 +260,76 @@ struct RunView:View {
                             .font(.footnote).lineSpacing(4).foregroundStyle(.secondary)
                     }
                 } else {
-                    Text("在对话中输入任务后，这里会显示本轮模型请求和工具调用。")
+                    Text("发送消息后，这里会按顺序列出本轮请求、联网搜索和工具调用。").lineSpacing(4)
+                    Divider()
+                    Label("点「联网搜索」，输入关键词即可直接查网页。",systemImage:"globe")
+                        .foregroundStyle(.secondary).font(.callout).lineSpacing(5)
                     Label("可先在输入框左下角点「＋」，选择「预览本轮请求」。无需联网，也不会写入对话。",systemImage:"doc.text.magnifyingglass")
                         .foregroundStyle(.secondary).font(.callout).lineSpacing(5)
                 }
             }.padding(24).frame(maxWidth:.infinity,alignment:.leading)
         }
-        .background {
-            ZStack(alignment:.top) {
-                scheme == .dark ? Ink.night : Ink.paper
-                GeometryReader { box in
-                    Image("Waterside.jpg").resizable().scaledToFill()
-                        .frame(width:box.size.width,height:335,alignment:.center).clipped()
-                        .opacity(0.19)
-                        .mask(LinearGradient(colors:[.black,.clear],startPoint:.top,endPoint:.bottom))
+        .background(StudioBackdrop())
+        .navigationTitle("任务").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct SourceList: View {
+    let sources: [WebSource]
+    @State private var all = false
+    @Environment(\.colorScheme) private var scheme
+
+    private func row(_ item: WebSource, _ index: Int) -> some View {
+        HStack(alignment: .top, spacing: 11) {
+            Text(String(index+1))
+                .font(.system(.caption,design:.rounded).weight(.bold))
+                .foregroundStyle(Ink.accent(scheme))
+                .frame(width:24,height:24)
+                .background(Ink.accent(scheme).opacity(0.11),in:Circle())
+            VStack(alignment:.leading,spacing:6) {
+                Text(item.title).lineLimit(2).font(.subheadline.weight(.semibold))
+                    .foregroundStyle(StudioPalette.title(scheme)).multilineTextAlignment(.leading)
+                if !item.snippet.isEmpty {
+                    Text(item.snippet).font(.footnote).lineLimit(3).lineSpacing(3)
+                        .multilineTextAlignment(.leading).foregroundStyle(.secondary)
                 }
-            }.ignoresSafeArea()
+                Text([URL(string:item.url)?.host ?? "",item.provider].joined(separator:"  ·  "))
+                    .font(.caption2).foregroundStyle(Ink.accent(scheme)).lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }.frame(maxWidth:.infinity, alignment:.leading)
+            Image(systemName:"arrow.up.right").font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary).padding(.top,3)
+        }.contentShape(Rectangle())
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:13) {
+            ForEach(Array(sources.prefix(all ? sources.count : 2).indices),id:\.self) { index in
+                let item = sources[index]
+                if index > 0 { Divider() }
+                if let url = URL(string:item.url),let scheme = url.scheme?.lowercased(),
+                   ["http","https"].contains(scheme), url.host != nil, url.user == nil, url.password == nil {
+                    Link(destination:url) {row(item,index)}.buttonStyle(.plain)
+                        .contextMenu {
+                            Button { UIPasteboard.general.string=item.url } label: { Label("复制网址",systemImage:"link") }
+                        }
+                } else { row(item,index) }
+            }
+            if sources.count > 2 {
+                Divider()
+                Button {
+                    withAnimation(.easeInOut(duration:0.18)) {all.toggle()}
+                } label: {
+                    HStack(spacing:6) {
+                        Text(all ? "收起来源" : "查看全部 \(sources.count) 条来源")
+                        Image(systemName:all ? "chevron.up" : "chevron.down").font(.caption2)
+                    }.font(.footnote.weight(.medium)).frame(maxWidth:.infinity,minHeight:29)
+                }
+            }
         }
-        .navigationTitle("任务详情").navigationBarTitleDisplayMode(.inline)
+        .padding(15).frame(maxWidth:.infinity,alignment:.leading)
+        .background(StudioPalette.row(scheme),in:RoundedRectangle(cornerRadius:20,style:.continuous))
+        .overlay(RoundedRectangle(cornerRadius:20,style:.continuous).stroke(Ink.accent(scheme).opacity(0.12)))
+        .padding(.vertical,5)
     }
 }

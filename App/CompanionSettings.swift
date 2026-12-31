@@ -19,8 +19,7 @@ struct CompanionSettings: View {
     @State private var failure: String?
 
     private var jade: Color {
-        scheme == .dark ? Color(red: 0.42, green: 0.85, blue: 0.72)
-                        : Color(red: 0.07, green: 0.40, blue: 0.32)
+        Ink.accent(scheme)
     }
 
     private var model: Binding<String> {
@@ -122,6 +121,8 @@ struct CompanionSettings: View {
             }
             attribution
         }
+        .scrollContentBackground(.hidden)
+        .background(StudioBackdrop())
         .tint(jade)
         .navigationTitle("桌宠")
         .navigationBarTitleDisplayMode(.inline)
@@ -145,7 +146,7 @@ struct CompanionSettings: View {
             LinearGradient(colors: [jade.opacity(0.035), jade.opacity(0.14)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             Circle()
-                .fill(Color.orange.opacity(scheme == .dark ? 0.12 : 0.1))
+                .fill(StudioPalette.bright.opacity(scheme == .dark ? 0.12 : 0.1))
                 .frame(width: 120, height: 120)
                 .offset(x: 18, y: -25)
             Ellipse()

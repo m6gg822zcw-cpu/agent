@@ -23,59 +23,73 @@ struct MemoryView: View {
     @State private var form: NoteForm?
     @State private var deleting: ArchiveNote?
 
-    private var jade: Color {
-        scheme == .dark ? Color(red: 0.48, green: 0.87, blue: 0.73)
-                        : Color(red: 0.04, green: 0.36, blue: 0.29)
+    private var ink: Color { Ink.accent(scheme) }
+
+    private var available: [ArchiveNote] {
+        let id = archive.current.id
+        return archive.notes.filter { $0.owner == id || $0.owner == nil }
+    }
+
+    private var summary: String {
+        let records = available
+        if records.isEmpty { return "保存偏好与故事细节，随时查阅" }
+        let personal = records.filter { $0.owner == nil }.count
+        return "当前对话 \(records.count - personal) 条  ·  个人偏好 \(personal) 条"
     }
 
     private var matchingNotes: [ArchiveNote] {
-        let id = archive.current.id
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return archive.notes.filter { note in
-            if let owner = note.owner, owner != id { return false }
+        return available.filter { note in
             if scope == .personal && note.owner != nil { return false }
             if scope == .chat && note.owner == nil { return false }
             return needle.isEmpty || note.text.localizedStandardContains(needle)
         }.sorted { $0.changed > $1.changed }
     }
 
-    private var paper: some View {
-        ZStack(alignment: .top) {
-            (scheme == .dark ? Color(red: 0.055, green: 0.105, blue: 0.106)
-                            : Color(red: 0.978, green: 0.975, blue: 0.95))
-            GeometryReader { proxy in
-                Image("Waterside.jpg")
-                    .resizable().scaledToFill()
-                    .frame(width: proxy.size.width, height: 280, alignment: .top)
-                    .clipped()
-                    .opacity(scheme == .dark ? 0.15 : 0.42)
-                    .mask(LinearGradient(colors: [.black, .black.opacity(0.64), .clear],
-                                         startPoint: .top, endPoint: .bottom))
-            }
-        }.ignoresSafeArea()
-    }
-
     private var controls: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 9) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 16) {
+            StudioHeader(title: "长期记忆", summary: summary, actionLabel: "新增记忆",
+                         action: { edit() }, disabled: archive.isReadOnly)
+
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").font(.body.weight(.medium)).foregroundStyle(ink)
                 TextField("搜索记忆", text: $query)
                     .submitLabel(.search)
+                    .autocorrectionDisabled()
                 if !query.isEmpty {
                     Button { query = "" } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            .frame(width: 35, height: 44)
                     }.buttonStyle(.plain).accessibilityLabel("清空搜索")
                 }
             }
-            .padding(.horizontal, 14).frame(minHeight: 44)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-            Picker("记忆范围", selection: $scope) {
+            .padding(.horizontal, 15).frame(minHeight: 46)
+            .background(StudioPalette.row(scheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(ink.opacity(0.09)))
+            HStack(spacing: 2) {
                 ForEach(NoteScope.allCases) { item in
-                    Text(item.rawValue).tag(item)
+                    Button {
+                        scope = item
+                    } label: {
+                        VStack(spacing: 8) {
+                            Text(item.rawValue)
+                                .font(.subheadline.weight(scope == item ? .semibold : .medium))
+                                .foregroundStyle(scope == item ? ink : Color.secondary)
+                            Capsule().fill(scope == item ? ink : Color.clear).frame(width: 21, height: 3)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(scope == item ? .isSelected : [])
                 }
-            }.pickerStyle(.segmented)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("记忆范围")
         }
-        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+        .padding(.horizontal, 3)
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
     }
 
@@ -99,20 +113,24 @@ struct MemoryView: View {
 
     private func noteRow(_ item: ArchiveNote) -> some View {
         Button { edit(item) } label: {
-            HStack(alignment: .top, spacing: 13) {
-                Image(systemName: item.pinned ? "pin.fill" : (item.owner == nil ? "person.crop.circle" : "book"))
-                    .foregroundStyle(jade).font(.body.weight(.medium)).frame(width: 22)
-                    .padding(.top, 3)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(verbatim: item.text).foregroundStyle(.primary)
-                        .font(.body).lineSpacing(3).lineLimit(4).multilineTextAlignment(.leading)
-                    Text(source(of: item)).font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(2).multilineTextAlignment(.leading)
-                    Text(item.changed, style: .date).font(.caption2).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right").font(.footnote.weight(.medium))
-                    .foregroundStyle(.tertiary).padding(.top, 6)
-            }.padding(.vertical, 8).contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 7) {
+                    Image(systemName: item.owner == nil ? "person.crop.circle" : "bubble.left")
+                        .foregroundStyle(ink)
+                    Text(source(of: item)).lineLimit(1)
+                    Spacer(minLength: 6)
+                    if item.pinned {
+                        Image(systemName: "pin.fill").foregroundStyle(ink).accessibilityLabel("置顶")
+                    }
+                    Text(item.changed, style: .date).font(.caption2)
+                        .monospacedDigit().layoutPriority(1)
+                }
+                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text(verbatim: item.text).foregroundStyle(StudioPalette.title(scheme))
+                    .font(.body).lineSpacing(5).lineLimit(5)
+                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 11).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -123,7 +141,7 @@ struct MemoryView: View {
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             Button { pin(item) } label: {
                 Label(item.pinned ? "取消置顶" : "置顶", systemImage: item.pinned ? "pin.slash" : "pin")
-            }.tint(jade).disabled(archive.isReadOnly)
+            }.tint(ink).disabled(archive.isReadOnly)
         }
     }
 
@@ -133,9 +151,60 @@ struct MemoryView: View {
             Section {
                 ForEach(items) { item in noteRow(item) }
             } header: {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(jade)
+                StudioSectionTitle(title: title, detail: "\(items.count)")
+            }
+            .listRowBackground(StudioPalette.row(scheme))
+        }
+    }
+
+    private var automaticMemory: some View {
+        Toggle(isOn: $archive.autoMemory) {
+            HStack(spacing: 13) {
+                StudioGlyph(icon: "sparkles", highlight: archive.autoMemory)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("自动记忆").font(.body.weight(.medium)).foregroundStyle(StudioPalette.title(scheme))
+                    Text(archive.autoMemory ? "按预设权限写入当前对话" : "仅保留手动记录")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
             }
         }
+        .padding(.vertical, 6)
+        .tint(ink)
+        .disabled(archive.isReadOnly)
+        .listRowBackground(StudioPalette.row(scheme))
+    }
+
+    private var empty: some View {
+        let noFilter = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(spacing: 12) {
+            ZStack {
+                Circle().fill(ink.opacity(0.065)).frame(width: 84, height: 84)
+                Image(systemName: noFilter ? "books.vertical" : "magnifyingglass")
+                    .font(.system(size: 31, weight: .light)).foregroundStyle(ink)
+                Image(systemName: "sparkle").font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(ink.opacity(0.7)).offset(x: 28, y: -30)
+            }
+            .accessibilityHidden(true)
+            Text(noFilter ? "还没有记忆" : "没有匹配的记忆")
+                .font(.headline).foregroundStyle(StudioPalette.title(scheme))
+            if noFilter {
+                Text(scope == .personal ? "个人偏好可在不同对话中使用。" : "试着记下一条偏好，或从对话中收藏一句话。")
+                    .font(.subheadline).lineSpacing(3).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                Button { edit() } label: {
+                    Label("添加记忆", systemImage: "plus")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 42).padding(.horizontal, 19)
+                        .foregroundStyle(.white).background(StudioPalette.gradient, in: Capsule())
+                }
+                .buttonStyle(.plain).disabled(archive.isReadOnly).padding(.top, 5)
+            } else {
+                Button("清空搜索") { query = "" }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 16)
+        .listRowBackground(Color.clear)
     }
 
     private var memoryList: some View {
@@ -148,53 +217,27 @@ struct MemoryView: View {
                     Button("重新打开存档") { archive.retryStorage() }
                 }
             }
-            Section {
-                Toggle("自动记忆", isOn: $archive.autoMemory)
-                    .tint(Color(red: 0.08, green: 0.49, blue: 0.38))
-                    .disabled(archive.isReadOnly)
-            } footer: {
-                Text(archive.autoMemory ? "自动记录只写入当前对话。个人偏好由你添加，所有对话均可使用。" : "已停止自动写入。你仍可查询、编辑或手动添加记忆。")
-            }
+            Section { automaticMemory }
             group("已置顶", items: items.filter { $0.pinned })
             group("最近更新", items: items.filter { !$0.pinned })
-            if items.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: query.isEmpty ? "books.vertical" : "magnifyingglass")
-                        .font(.system(size: 30, weight: .light)).foregroundStyle(jade)
-                    Text(query.isEmpty ? "这里还没有记忆" : "没有匹配的记忆")
-                        .font(.headline)
-                    if query.isEmpty {
-                        Button("添加一条记忆") { edit() }.disabled(archive.isReadOnly)
-                    } else {
-                        Button("清空搜索") { query = "" }
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 20)
-                .listRowBackground(Color.clear)
-            }
+            if items.isEmpty { empty }
         }
         .listStyle(.insetGrouped)
         .scrollDismissesKeyboard(.interactively)
         .scrollContentBackground(.hidden)
-        .background(paper)
+        .background(StudioBackdrop())
     }
 
     var body: some View {
         memoryList
-            .tint(jade)
+            .tint(ink)
             .navigationTitle("长期记忆")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { edit() } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("新增记忆").disabled(archive.isReadOnly)
-                }
-            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $form) { details in
                 ArchiveNoteEditor(details: details)
                     .environmentObject(archive)
-                    .tint(jade)
+                    .tint(ink)
             }
             .alert("删除这条记忆？", isPresented: Binding(
                 get: { deleting != nil },
@@ -242,16 +285,20 @@ private struct ArchiveNoteEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("记忆内容") {
-                    TextEditor(text: $text).frame(minHeight: 150)
+                Section {
+                    TextEditor(text: $text)
+                        .font(.body).lineSpacing(5)
+                        .frame(minHeight: 150)
                         .disabled(archive.isReadOnly)
+                } header: {
+                    StudioSectionTitle(title: "记忆内容", detail: "\(text.count) 字")
                 }
                 Section {
                     Picker("使用范围", selection: $shared) {
                         Text("当前对话").tag(false)
                         Text("个人偏好").tag(true)
                     }
-                    Toggle("置顶", isOn: $pinned)
+                    Toggle(isOn: $pinned) { Label("置顶", systemImage: "pin") }
                 } footer: {
                     Text(shared ? "所有对话都可以使用这条偏好，包括之后新建的对话。" : "仅当前对话使用。新分支只继承分叉时已经写入的记忆。")
                 }
@@ -280,6 +327,9 @@ private struct ArchiveNoteEditor: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(StudioBackdrop())
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(details.original == nil ? "新记忆" : "编辑记忆")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

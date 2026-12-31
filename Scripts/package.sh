@@ -9,7 +9,7 @@ xcodebuild -project Wujie.xcodeproj -scheme Wujie -configuration Release \
 out=$(mktemp -d "$PWD/build/pack.XXXXXX")
 mkdir -p "$out/Payload"
 ditto build/DerivedData/Build/Products/Release-iphoneos/Wujie.app "$out/Payload/Wujie.app"
-ipa="$PWD/build/Wujie-1.0.0-b1-unsigned.ipa"
+ipa="$PWD/build/Wujie-1.1.0-b2-unsigned.ipa"
 ditto -c -k --norsrc --noextattr --keepParent "$out/Payload" "$out/Wujie.ipa"
 python3 Scripts/verify.py "$out/Wujie.ipa"
 mv -f "$out/Wujie.ipa" "$ipa"

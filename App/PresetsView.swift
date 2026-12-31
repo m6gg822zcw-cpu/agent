@@ -1,33 +1,82 @@
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
-private enum PresetInk {
-    static func jade(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.49, green: 0.85, blue: 0.75)
-                        : Color(red: 0.06, green: 0.36, blue: 0.29)
-    }
-
-    static func paper(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.052, green: 0.094, blue: 0.093)
-                        : Color(red: 0.979, green: 0.975, blue: 0.951)
+private func presetIcon(_ recipe: Recipe) -> String {
+    switch recipe.id {
+    case "blank": return "square.dashed"
+    case "roleplay": return "theatermasks"
+    default: return recipe.hasSource ? "books.vertical" : "person.text.rectangle"
     }
 }
 
-private struct PresetBackdrop: View {
+private enum PresetEntry: String, Identifiable {
+    case file, paste
+    var id: String { rawValue }
+}
+
+private struct PresetDocumentPicker: UIViewControllerRepresentable {
+    let finish: (URL?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(finish: finish) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        // A file provider may report a custom or dynamic type even for valid JSON.
+        // Ask Files for a copy and validate its bytes, not its name or declared UTI.
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.item], asCopy: true)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        picker.shouldShowFileExtensions = true
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let finish: (URL?) -> Void
+        init(finish: @escaping (URL?) -> Void) { self.finish = finish }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            finish(urls.first)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(nil) }
+    }
+}
+
+private struct PastePresetView: View {
+    @Binding var text: String
+    let submit: () -> Void
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        ZStack {
-            PresetInk.paper(scheme)
-            GeometryReader { geo in
-                Image("Waterside.jpg").resizable().scaledToFill()
-                    .frame(width: geo.size.width, height: 290, alignment: .top)
-                    .clipped()
-                    .opacity(scheme == .dark ? 0.16 : 0.44)
-                    .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 15) {
+                Text("请粘贴完整的无界 1.1 或 Tavo 预设 JSON。内容只在本机解析。")
+                    .font(.subheadline).foregroundStyle(.secondary).lineSpacing(4)
+                TextEditor(text: $text)
+                    .font(.system(.footnote, design: .monospaced))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .scrollContentBackground(.hidden)
+                    .padding(12)
+                    .background(StudioPalette.row(scheme), in: RoundedRectangle(cornerRadius: 17))
+                    .accessibilityLabel("预设 JSON")
             }
-        }.ignoresSafeArea().allowsHitTesting(false)
+            .padding(20)
+            .background(StudioBackdrop())
+            .navigationTitle("粘贴 JSON")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("导入", action: submit).disabled(text.isEmpty)
+                }
+            }
+        }
+        .tint(Ink.accent(scheme))
     }
 }
 
@@ -44,13 +93,17 @@ struct PresetsView: View {
     @EnvironmentObject private var archive: Archive
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
-    @State private var showingImporter = false
+    @State private var entry: PresetEntry?
+    @State private var pending: PresetImport.Input?
+    @State private var pastedText = ""
+    @State private var importing = false
+    @State private var importError: String?
     @State private var imported: Recipe?
     @State private var editingID: String?
     @State private var removal: ImportRemoval?
     @State private var problem: String?
 
-    private var jade: Color { PresetInk.jade(scheme) }
+    private var ink: Color { Ink.accent(scheme) }
 
     private func packageID(_ recipe: Recipe) -> String? {
         let suffix = "/" + recipe.originalID
@@ -96,26 +149,89 @@ struct PresetsView: View {
         }
     }
 
-    private func importing(_ result: Result<URL, Error>) {
-        do {
-            let id = try store.importFile(result.get())
-            imported = store.recipe(id)
-        } catch let error as CocoaError where error.code == .userCancelled {
-            return
-        } catch {
-            problem = "导入失败。\(error.localizedDescription)"
+    @ViewBuilder
+    private func importSheet(_ entry: PresetEntry) -> some View {
+        switch entry {
+        case .file:
+            PresetDocumentPicker { url in
+                pending = url.map(PresetImport.Input.document)
+                self.entry = nil
+            }
+        case .paste:
+            PastePresetView(text: $pastedText) {
+                pending = .text(pastedText)
+                self.entry = nil
+            }
         }
     }
 
+    // Wait until the picker has finished dismissing so that even a very fast
+    // import can present its success or recovery alert on the presets screen.
+    private func processSelection() {
+        guard let input = pending else { return }
+        pending = nil
+        importing = true
+        Task { @MainActor in
+            defer { importing = false }
+            do {
+                let id: String
+                switch input {
+                case .document(let url): id = try await store.importDocument(url)
+                case .text(let text):
+                    id = try await store.importText(text)
+                    pastedText = ""
+                }
+                imported = store.recipe(id)
+            } catch {
+                importError = error.localizedDescription
+            }
+        }
+    }
+
+    private var importButtons: some View {
+        VStack(spacing: 6) {
+            Button { entry = .file } label: {
+                StudioPrimaryLabel(title: "从文件导入", icon: "square.and.arrow.down")
+            }
+            Button { entry = .paste } label: {
+                Label("粘贴 JSON", systemImage: "doc.on.clipboard")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(ink)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+    }
+
     private var introduction: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Label("当前使用", systemImage: "leaf.fill")
-                .font(.caption.weight(.semibold)).foregroundStyle(jade)
-            Text(store.recipe(archive.current.profile)?.label ?? "预设已移除")
-                .font(.system(.title2, design: .serif).weight(.bold))
-                .multilineTextAlignment(.leading)
-            Text(archive.current.messages.isEmpty ? "选择预设后，在当前对话开始。" : "切换预设会另开对话，原对话保留在历史记录里。")
-                .font(.subheadline).foregroundStyle(.secondary)
+        let active = store.recipe(archive.current.profile)
+        return VStack(alignment: .leading, spacing: 15) {
+            HStack(spacing: 14) {
+                StudioGlyph(icon: active.map(presetIcon) ?? "questionmark", highlight: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("当前预设").font(.caption.weight(.semibold)).foregroundStyle(ink)
+                    Text(active?.label ?? "预设已移除")
+                        .font(.system(.title2, design: .rounded).weight(.bold))
+                        .foregroundStyle(StudioPalette.title(scheme))
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+                if let active {
+                    Button { editingID = active.id } label: {
+                        Text("编辑").font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 15).padding(.vertical, 8)
+                            .foregroundStyle(ink)
+                            .background(StudioPalette.row(scheme), in: Capsule())
+                            .frame(minHeight: 44)
+                    }.buttonStyle(.plain)
+                    .accessibilityLabel("编辑当前预设")
+                }
+            }
+            Text(archive.current.messages.isEmpty ? "选定后可在本次对话中使用。" : "切换会开启新对话，原对话将保留在历史中。")
+                .font(.subheadline).lineSpacing(3).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 8)
@@ -123,35 +239,50 @@ struct PresetsView: View {
         .listRowBackground(Color.clear)
     }
 
+    private func summary(for recipe: Recipe) -> String {
+        let options = store.options(recipe.id)
+        if !options.persona.isEmpty { return "自定义身份与指令" }
+        switch recipe.id {
+        case "blank": return "自由对话，无默认角色"
+        case "roleplay": return "以「\(options.character)」的身份与你互动"
+        default: return recipe.hasSource ? "使用导入的角色与提示词顺序" : "使用导入的身份与指令"
+        }
+    }
+
     private func row(_ recipe: Recipe) -> some View {
         let active = recipe.id == archive.current.profile
         return HStack(spacing: 6) {
             Button { choose(recipe) } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(active ? jade : Color.secondary.opacity(0.6))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(recipe.label).font(.body.weight(.medium)).foregroundStyle(.primary)
-                        Text(recipe.hasSource ? "按预设顺序装入条目" : "使用身份与对话记录")
-                            .font(.caption).foregroundStyle(.secondary)
+                    StudioGlyph(icon: presetIcon(recipe), highlight: active)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(recipe.label).font(.body.weight(.semibold))
+                            .foregroundStyle(StudioPalette.title(scheme))
+                        Text(summary(for: recipe))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                     Spacer(minLength: 0)
+                    if active {
+                        Image(systemName: "checkmark")
+                            .font(.subheadline.weight(.bold)).foregroundStyle(ink)
+                    }
                 }
                 .multilineTextAlignment(.leading)
-                .frame(minHeight: 54).contentShape(Rectangle())
+                .frame(minHeight: 58).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityValue(active ? "当前预设" : "切换到此预设")
             Button { editingID = recipe.id } label: {
                 Image(systemName: "slider.horizontal.3")
+                    .font(.body.weight(.medium))
                     .frame(width: 44, height: 44)
-                    .foregroundStyle(jade)
+                    .foregroundStyle(ink)
             }
             .buttonStyle(.borderless)
             .fixedSize()
             .accessibilityLabel("编辑\(recipe.label)")
         }
+        .listRowBackground(StudioPalette.row(scheme))
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if packageID(recipe) != nil {
                 Button(role: .destructive) { markRemoval(recipe) } label: {
@@ -180,26 +311,27 @@ struct PresetsView: View {
                 Section {
                     ForEach(bundled) { recipe in row(recipe) }
                 } header: {
-                    Text("随应用提供")
+                    StudioSectionTitle(title: "内置预设", detail: "\(bundled.count)")
                 } footer: {
-                    Text("点左侧名称切换，点右侧调节图标编辑。设置只影响所选预设。")
+                    Text("点名称切换，点右侧图标编辑身份、记忆和工具权限。")
                 }
             }
             Section {
                 ForEach(files) { recipe in row(recipe) }
-                Button { showingImporter = true } label: {
-                    Label("从文件导入", systemImage: "square.and.arrow.down")
-                        .frame(minHeight: 38)
-                }
+                importButtons
+                    .listRowInsets(EdgeInsets(top: files.isEmpty ? 0 : 14, leading: 0, bottom: 0, trailing: 0))
             } header: {
-                Text("我的预设")
+                StudioSectionTitle(title: "我的预设", detail: files.isEmpty ? nil : "\(files.count)")
             } footer: {
-                Text("支持无界 1.1 配套预设，以及含 prompt_order 的 Tavo JSON。向左滑动已导入的预设可删除整份导入文件。")
+                Text("支持无界 1.1 和含 prompt_order 的 Tavo 预设。按 JSON 内容识别，无需改名。")
+                if !files.isEmpty {
+                    Text("左滑任一导入预设，可移除它所在的整份文件。")
+                }
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(PresetBackdrop())
+        .background(StudioBackdrop())
     }
 
     var body: some View {
@@ -215,19 +347,37 @@ struct PresetsView: View {
                     Text("此预设已移除。")
                 }
             }
-            .tint(jade)
+            .tint(ink)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showingImporter = true } label: {
+                    Button { entry = .file } label: {
                         Image(systemName: "square.and.arrow.down")
                     }.accessibilityLabel("导入预设")
                 }
             }
-            .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.json, .plainText, .data]) { result in
-                Task { @MainActor in importing(result) }
+            .disabled(importing)
+            .interactiveDismissDisabled(importing)
+            .overlay {
+                if importing {
+                    ProgressView("正在读取预设…")
+                        .padding(21)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                }
+            }
+            .sheet(item: $entry, onDismiss: processSelection) { source in
+                importSheet(source)
+            }
+            .alert("无法导入预设", isPresented: Binding(
+                get: { importError != nil }, set: { if !$0 { importError = nil } }
+            )) {
+                Button("重新选择文件") { entry = .file }
+                Button("粘贴 JSON") { entry = .paste }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text(importError ?? "")
             }
             .alert("已导入预设", isPresented: Binding(
                 get: { imported != nil }, set: { if !$0 { imported = nil } }
@@ -330,7 +480,7 @@ private struct PresetEditor: View {
         _toolLimit = State(initialValue: settings.maxTools.map { String($0) } ?? "")
     }
 
-    private var jade: Color { PresetInk.jade(scheme) }
+    private var ink: Color { Ink.accent(scheme) }
 
     private func slot(_ id: String) -> Binding<String> {
         Binding(get: { draft.slots[id] ?? "" }, set: { draft.slots[id] = $0.isEmpty ? nil : $0 })
@@ -338,7 +488,12 @@ private struct PresetEditor: View {
 
     private var titles: some View {
         Section {
-            Text(recipe.label).font(.system(.title3, design: .serif).weight(.bold)).foregroundStyle(jade)
+            HStack(spacing: 13) {
+                StudioGlyph(icon: presetIcon(recipe), highlight: true)
+                Text(recipe.label)
+                    .font(.system(.title3, design: .rounded).weight(.bold))
+                    .foregroundStyle(StudioPalette.title(scheme))
+            }.padding(.vertical, 8)
             NavigationLink {
                 PresetTextArea(title: "身份与指令", contents: $draft.persona,
                                hint: info.identity.isEmpty ? "可留空，或写入身份、语气和工作方式。" : info.identity)
@@ -354,9 +509,9 @@ private struct PresetEditor: View {
                 TextField("char", text: $draft.character).multilineTextAlignment(.trailing)
             }
         } header: {
-            Text("身份")
+            StudioSectionTitle(title: "身份")
         } footer: {
-            Text("称呼用于替换 {{user}} 和 {{char}}。身份留空时沿用原预设，空白模板不追加人格。")
+            Text("称呼对应 {{user}} 和 {{char}}。身份留空时沿用预设。")
         }
     }
 
@@ -381,7 +536,7 @@ private struct PresetEditor: View {
                     }
                 }
             } header: {
-                Text("角色与世界")
+                StudioSectionTitle(title: "角色与世界")
             } footer: {
                 Text("按启用的位置插入原文。聊天历史由当前会话提供。")
             }
@@ -408,7 +563,7 @@ private struct PresetEditor: View {
                 }
                 .pickerStyle(.navigationLink)
             } header: {
-                Text("文风")
+                StudioSectionTitle(title: "文风")
             } footer: {
                 Text("默认设置为「\(styleDefault)」。指定一种文风后，其他主文风候选不参与请求，原文不变。")
             }
@@ -418,6 +573,17 @@ private struct PresetEditor: View {
     private func rule(_ name: String) -> Binding<String> {
         Binding(get: { draft.permissions[name] ?? "" },
                 set: { draft.permissions[name] = $0.isEmpty ? nil : $0 })
+    }
+
+    private func toolIcon(_ name: String) -> String {
+        switch name {
+        case "web_search": return "globe.asia.australia"
+        case "current_time": return "clock"
+        case "text_count": return "textformat.123"
+        case "memory_search": return "magnifyingglass"
+        case "memory_save": return "bookmark"
+        default: return "bolt.horizontal"
+        }
     }
 
     private var tools: some View {
@@ -432,13 +598,18 @@ private struct PresetEditor: View {
                         Text(option.title).tag(option.rawValue)
                     }
                 } label: {
-                    Text(entry.1)
+                    HStack(spacing: 10) {
+                        Image(systemName: toolIcon(entry.0))
+                            .font(.body.weight(.medium)).foregroundStyle(ink)
+                            .frame(width: 22).accessibilityHidden(true)
+                        Text(entry.1)
+                    }
                 }.pickerStyle(.menu)
             }
         } header: {
-            Text("工具权限")
+            StudioSectionTitle(title: "工具权限")
         } footer: {
-            Text("仅对已开启工具的模型连接生效。自动按需调用，询问会等待你确认，关闭后不向模型提供该工具。")
+            Text("选择「询问」会在调用前请你确认。关闭联网搜索后，「先搜再答」也会停用。")
         }
     }
 
@@ -447,9 +618,9 @@ private struct PresetEditor: View {
             Toggle("请求时读取长期记忆", isOn: Binding(
                 get: { draft.readMemory ?? recipe.baseReads },
                 set: { draft.readMemory = $0 }
-            )).tint(jade)
+            )).tint(ink)
             if draft.readMemory ?? recipe.baseReads {
-                Picker("注入范围", selection: Binding(
+                Picker("读取范围", selection: Binding(
                     get: { draft.includeAllMemories == true },
                     set: { draft.includeAllMemories = $0 }
                 )) {
@@ -459,12 +630,12 @@ private struct PresetEditor: View {
                 .pickerStyle(.menu)
             }
         } header: {
-            Text("记忆")
+            StudioSectionTitle(title: "记忆")
         } footer: {
             if draft.readMemory ?? recipe.baseReads {
                 Text("默认只带入与当前输入有关键词匹配的记忆和置顶内容。全部模式会带入当前对话的所有记忆和个人偏好，可能增加用量。检索工具始终只返回相关与置顶内容。")
             } else {
-                Text("已关闭记忆注入和检索工具。自动保存还需开启「长期记忆」页的自动记忆和下方工具权限。")
+                Text("已关闭记忆读取和检索。自动保存还需开启「长期记忆」中的自动记忆和下方工具权限。")
             }
         }
     }
@@ -483,7 +654,7 @@ private struct PresetEditor: View {
             limitField("模型调用次数", $modelLimit, base: info.modelLimit)
             limitField("工具调用次数", $toolLimit, base: info.toolLimit)
         } header: {
-            Text("每轮用量")
+            StudioSectionTitle(title: "每轮用量")
         } footer: {
             Text("留空沿用预设。填 0 会阻止对应调用，正整数表示每轮最多可调用的次数。")
         }
@@ -530,8 +701,8 @@ private struct PresetEditor: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .scrollContentBackground(.hidden)
-        .background(PresetBackdrop())
-        .tint(jade)
+        .background(StudioBackdrop())
+        .tint(ink)
         .navigationTitle("编辑预设")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -576,7 +747,7 @@ private struct PresetTextArea: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(PresetBackdrop())
+        .background(StudioBackdrop())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }

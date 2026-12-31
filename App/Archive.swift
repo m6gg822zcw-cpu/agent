@@ -7,12 +7,31 @@ struct ChatLine: Identifiable, Codable, Equatable {
     var role: String
     var text: String
     var draft: Bool
+    // Keep provenance out of the reply body, copied text, memories and future model requests.
+    var sources: [WebSource]
 
-    init(id: UUID = UUID(), role: String, text: String, draft: Bool = false) {
+    init(id: UUID = UUID(), role: String, text: String, draft: Bool = false, sources: [WebSource] = []) {
         self.id = id
         self.role = role
         self.text = text
         self.draft = draft
+        self.sources = sources
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, role, text, draft, sources }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try values.decode(UUID.self, forKey: .id),
+                  role: try values.decode(String.self, forKey: .role),
+                  text: try values.decode(String.self, forKey: .text),
+                  draft: try values.decode(Bool.self, forKey: .draft),
+                  sources: try values.decodeIfPresent([WebSource].self, forKey: .sources) ?? [])
+    }
+
+    fileprivate func sourceJSON() throws -> String {
+        guard !sources.isEmpty else { return "[]" }
+        return String(decoding: try JSONEncoder().encode(sources), as: UTF8.self)
     }
 }
 
@@ -63,28 +82,36 @@ private final class ArchiveDatabase {
         self.db = raw
         sqlite3_busy_timeout(raw, 1200)
         try execute("PRAGMA foreign_keys = ON")
+    }
+
+    // Schema changes share the load transaction. A malformed legacy row rolls
+    // back the upgrade, leaving the previous schema and data together.
+    func prepareSchema() throws {
         let version = try rows("PRAGMA user_version").first?.first
-        if version == "0" {
-            try transaction {
-                try execute("CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, profile TEXT NOT NULL)")
-                try execute("""
-                    CREATE TABLE transcript (
-                        id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-                        role TEXT NOT NULL, body TEXT NOT NULL, draft INTEGER NOT NULL
-                    )
-                    """)
-                try execute("CREATE INDEX transcript_owner ON transcript(owner)")
-                try execute("""
-                    CREATE TABLE notes (
-                        id TEXT PRIMARY KEY, owner TEXT REFERENCES conversations(id) ON DELETE CASCADE,
-                        anchor TEXT REFERENCES transcript(id), body TEXT NOT NULL,
-                        pinned INTEGER NOT NULL, changed REAL NOT NULL
-                    )
-                    """)
-                try execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-                try execute("PRAGMA user_version = 1")
-            }
-        } else if version != "1" {
+        switch version {
+        case "2": return
+        case "0":
+            try execute("CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, profile TEXT NOT NULL)")
+            try execute("""
+                CREATE TABLE transcript (
+                    id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL, body TEXT NOT NULL, draft INTEGER NOT NULL
+                )
+                """)
+            try execute("CREATE INDEX transcript_owner ON transcript(owner)")
+            try execute("""
+                CREATE TABLE notes (
+                    id TEXT PRIMARY KEY, owner TEXT REFERENCES conversations(id) ON DELETE CASCADE,
+                    anchor TEXT REFERENCES transcript(id), body TEXT NOT NULL,
+                    pinned INTEGER NOT NULL, changed REAL NOT NULL
+                )
+                """)
+            try execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            fallthrough
+        case "1":
+            try execute("ALTER TABLE transcript ADD COLUMN sources TEXT NOT NULL DEFAULT '[]'")
+            try execute("PRAGMA user_version = 2")
+        default:
             throw ArchiveIssue("无法读取这个版本的存档，请检查应用版本。")
         }
     }
@@ -155,8 +182,8 @@ private final class ArchiveDatabase {
     }
 
     func insert(_ line: ChatLine, in id: UUID) throws {
-        try execute("INSERT INTO transcript(id,owner,role,body,draft) VALUES(?,?,?,?,?)",
-                    [line.id.uuidString, id.uuidString, line.role, line.text, line.draft ? "1" : "0"])
+        try execute("INSERT INTO transcript(id,owner,role,body,draft,sources) VALUES(?,?,?,?,?,?)",
+                    [line.id.uuidString, id.uuidString, line.role, line.text, line.draft ? "1" : "0", line.sourceJSON()])
     }
 
     func insert(_ chat: Conversation) throws {
@@ -216,16 +243,25 @@ final class Archive: ObservableObject {
             var loaded: [ArchiveNote] = []
             var settings: [String: String] = [:]
             try db.transaction {
+                try db.prepareSchema()
                 for row in try db.rows("SELECT id,title,profile FROM conversations ORDER BY rowid DESC") {
                     guard let id = UUID(uuidString: row[0]), indexes[id] == nil else { throw invalid }
                     indexes[id] = chats.count
                     chats.append(Conversation(id: id, title: row[1], profile: row[2]))
                 }
-                for row in try db.rows("SELECT owner,id,role,body,draft FROM transcript ORDER BY rowid") {
+                let decoder = JSONDecoder()
+                for row in try db.rows("SELECT owner,id,role,body,draft,sources FROM transcript ORDER BY rowid") {
                     guard let owner = UUID(uuidString: row[0]), let index = indexes[owner],
                           let id = UUID(uuidString: row[1]), ["0","1"].contains(row[4]) else { throw invalid }
+                    let sources: [WebSource]
+                    if row[5] == "[]" { sources = [] }
+                    else {
+                        guard let decoded = try? decoder.decode([WebSource].self, from: Data(row[5].utf8)) else { throw invalid }
+                        sources = decoded
+                    }
                     anchors[id] = owner
-                    chats[index].messages.append(ChatLine(id: id, role: row[2], text: row[3], draft: row[4] == "1"))
+                    chats[index].messages.append(ChatLine(id: id, role: row[2], text: row[3],
+                                                          draft: row[4] == "1", sources: sources))
                 }
                 for row in try db.rows("SELECT id,owner,anchor,body,pinned,changed FROM notes ORDER BY changed DESC") {
                     let owner = UUID(uuidString: row[1])
@@ -325,8 +361,8 @@ final class Archive: ObservableObject {
         guard let i = sessions.firstIndex(where: { $0.id == id }),
               let j = sessions[i].messages.firstIndex(where: { $0.id == message.id }) else { return }
         guard commit({ db in
-            try db.execute("UPDATE transcript SET role=?,body=?,draft=? WHERE owner=? AND id=?",
-                           [message.role, message.text, message.draft ? "1" : "0", id.uuidString,
+            try db.execute("UPDATE transcript SET role=?,body=?,draft=?,sources=? WHERE owner=? AND id=?",
+                           [message.role, message.text, message.draft ? "1" : "0", message.sourceJSON(), id.uuidString,
                             message.id.uuidString], requireOne: true)
         }) else { return }
         sessions[i].messages[j] = message
@@ -354,10 +390,10 @@ final class Archive: ObservableObject {
         }
         guard commit({ db in
             try db.execute("""
-                UPDATE transcript SET body=?, draft=0
+                UPDATE transcript SET body=?, draft=0, sources=?
                 WHERE owner=? AND id=? AND role='user' AND draft=1 AND body=?
                 AND rowid=(SELECT MAX(rowid) FROM transcript WHERE owner=?)
-                """, [user.text, id.uuidString, user.id.uuidString, pending.text, id.uuidString], requireOne: true)
+                """, [user.text, user.sourceJSON(), id.uuidString, user.id.uuidString, pending.text, id.uuidString], requireOne: true)
             try db.insert(assistant, in: id)
             for note in additions { try db.saveNote(note, editing: false) }
         }) else { return false }
@@ -375,7 +411,7 @@ final class Archive: ObservableObject {
         var child = Conversation(title: source.title + " · 分支", profile: source.profile)
         var remap: [UUID: UUID] = [:]
         for line in source.messages[...end] where !line.draft {
-            let copy = ChatLine(role: line.role, text: line.text)
+            let copy = ChatLine(role: line.role, text: line.text, sources: line.sources)
             child.messages.append(copy)
             remap[line.id] = copy.id
         }

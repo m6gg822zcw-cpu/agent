@@ -15,6 +15,8 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert not any('_CodeSignature/' in n or n.endswith(('.mobileprovision', '.sqlite', '.sqlite3', '.env')) for n in names)
     info = plistlib.loads(z.read(prefix+'Info.plist'))
     assert info['CFBundleIdentifier'] == 'com.wujie.indigoagent'
+    assert 'public.json' in info['CFBundleDocumentTypes'][0]['LSItemContentTypes']
+    assert info['CFBundleShortVersionString']=='1.1.0' and info['CFBundleVersion']=='2'
     assert 'iPhoneOS' in info['CFBundleSupportedPlatforms']
     binary = z.read(prefix + info['CFBundleExecutable'])
     header = struct.unpack_from('<8I', binary, 0)
@@ -33,9 +35,11 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert cfg['activeProfile'] == 'blank' and not cfg['sources']
     assert set(cfg['profiles']) == {'blank','roleplay'}
     assert not cfg['profiles']['blank']['identity'] and not cfg['profiles']['blank']['instructions']
+    assert cfg['profiles']['blank']['tools']['overrides']['web_search']=='auto'
     assert b'wjCompileJSON' in resource('Engine.js')
     assert b'ZipZipPipe' in resource('NOTICE.md')
     assert len(resource('Waterside.jpg')) > 100000
+    assert len(resource('Wisteria.jpg')) > 100000
     hashes = Path(__file__).with_name('pets.sha256').read_text().splitlines()
     assert len(hashes) == 16 == len([n for n in names if n.endswith('.webp')])
     for pair in hashes:

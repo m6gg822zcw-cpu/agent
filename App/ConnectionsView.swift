@@ -1,54 +1,53 @@
 import Foundation
 import SwiftUI
 
-private enum ConnectionInk {
-    static let jade = Color(red: 0.08, green: 0.36, blue: 0.31)
+// Shared typography and light treatment for the library, connections and presets.
+enum StudioPalette {
+    static let violet = Color(red: 0.408, green: 0.325, blue: 0.851)
+    static let indigo = Color(red: 0.282, green: 0.400, blue: 0.831)
+    static let bright = Color(red: 0.551, green: 0.485, blue: 0.995)
+    static let ink = Color(red: 0.114, green: 0.129, blue: 0.235)
 
-    static func tint(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.50, green: 0.84, blue: 0.75) : jade
+    static func title(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.949, green: 0.944, blue: 1.0) : ink
     }
 
-    static func paper(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.054, green: 0.087, blue: 0.086)
-                        : Color(red: 0.977, green: 0.972, blue: 0.951)
+    static func row(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.128, green: 0.132, blue: 0.205) : .white.opacity(0.90)
+    }
+
+    static var gradient: LinearGradient {
+        LinearGradient(colors: [bright, violet, indigo], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }
 
-private struct ConnectionBackdrop: View {
+struct StudioBackdrop: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let paper = ConnectionInk.paper(scheme)
-        let jade = ConnectionInk.tint(scheme)
+        let dark = scheme == .dark
         ZStack(alignment: .top) {
-            paper
+            dark ? Ink.night : Ink.paper
+            RadialGradient(colors: [StudioPalette.bright.opacity(dark ? 0.22 : 0.17), .clear],
+                           center: UnitPoint(x: 0.88, y: 0.02), startRadius: 0, endRadius: 310)
+            RadialGradient(colors: [Color.blue.opacity(dark ? 0.11 : 0.085), .clear],
+                           center: UnitPoint(x: 0.1, y: 0.15), startRadius: 0, endRadius: 250)
             Canvas { context, size in
-                let w = size.width
-                let h = size.height
-                let sun = CGRect(x: w * 0.73, y: h * 0.20, width: 56, height: 56)
-                context.fill(Path(ellipseIn: sun), with: .color(Color.orange.opacity(0.11)))
-                for layer in 0..<3 {
-                    let rise = CGFloat(layer) * 0.12
-                    var hills = Path()
-                    hills.move(to: CGPoint(x: 0, y: h))
-                    hills.addLine(to: CGPoint(x: 0, y: h * (0.42 + rise)))
-                    for location in 1...66 {
-                        let x = CGFloat(location) / 66
-                        let wave = sin(x * 11 + CGFloat(layer) * 2) * 0.062
-                        let ridge = sin(x * 26 + CGFloat(layer)) * 0.027 + cos(x * 83) * 0.011
-                        let y = 0.45 + rise + wave + ridge
-                        hills.addLine(to: CGPoint(x: w * x, y: h * y))
-                    }
-                    hills.addLine(to: CGPoint(x: w, y: h))
-                    hills.closeSubpath()
-                    context.fill(hills, with: .linearGradient(
-                        Gradient(colors: [jade.opacity(0.09), jade.opacity(0)]),
-                        startPoint: CGPoint(x: 0, y: h * (0.34 + rise)),
-                        endPoint: CGPoint(x: 0, y: h * (0.73 + rise))
-                    ))
+                let x = size.width - 46
+                let shade = Color.white.opacity(dark ? 0.15 : 0.68)
+                for i in 0..<3 {
+                    let y = CGFloat(i) * 17
+                    var orbit = Path()
+                    orbit.move(to: CGPoint(x: x - 218, y: y - 62))
+                    orbit.addCurve(to: CGPoint(x: x + 78, y: y + 134),
+                                   control1: CGPoint(x: x - 56, y: y - 85),
+                                   control2: CGPoint(x: x - 196, y: y + 172))
+                    context.stroke(orbit, with: .color(shade), lineWidth: 0.8)
                 }
+                context.fill(Path(ellipseIn: CGRect(x: x - 91, y: 107, width: 5, height: 5)),
+                             with: .color(shade))
             }
-            .frame(height: 280)
+            .frame(height: 210)
             .accessibilityHidden(true)
         }
         .ignoresSafeArea()
@@ -56,76 +55,228 @@ private struct ConnectionBackdrop: View {
     }
 }
 
+struct StudioHeader: View {
+    let title: String
+    let summary: String
+    let actionLabel: String
+    let action: () -> Void
+    var disabled = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text(title)
+                    .font(.system(.largeTitle, design: .rounded).weight(.bold))
+                    .foregroundStyle(StudioPalette.title(scheme))
+                    .accessibilityAddTraits(.isHeader)
+                Text(summary)
+                    .font(.subheadline).lineSpacing(3)
+                    .foregroundStyle(.secondary).monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Button(action: action) {
+                Image(systemName: "plus").font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(StudioPalette.gradient, in: Circle())
+                    .overlay(Circle().stroke(.white.opacity(0.38), lineWidth: 0.8))
+                    .shadow(color: StudioPalette.violet.opacity(0.24), radius: 11, y: 6)
+            }
+            .accessibilityLabel(actionLabel)
+            .buttonStyle(.plain)
+            .disabled(disabled)
+        }
+        .padding(.top, 2)
+        .padding(.bottom, 6)
+    }
+}
+
+struct StudioGlyph: View {
+    let icon: String
+    var highlight = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let tint = Ink.accent(scheme)
+        ZStack {
+            if highlight {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(StudioPalette.gradient)
+                    .shadow(color: StudioPalette.violet.opacity(0.14), radius: 5, y: 3)
+            } else {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(tint.opacity(scheme == .dark ? 0.15 : 0.085))
+            }
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .medium)).foregroundStyle(highlight ? Color.white : tint)
+        }
+        .frame(width: 39, height: 39)
+        .accessibilityHidden(true)
+    }
+}
+
+struct StudioSectionTitle: View {
+    let title: String
+    var detail: String? = nil
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(StudioPalette.title(scheme))
+            if let detail {
+                Text(detail).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }.textCase(nil).padding(.bottom, 3)
+    }
+}
+
+struct StudioPrimaryLabel: View {
+    let title: String
+    let icon: String
+
+    var body: some View {
+        Label(title, systemImage: icon)
+            .font(.body.weight(.semibold)).foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(StudioPalette.gradient, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    }
+}
+
 @MainActor
 struct ConnectionsView: View {
     @EnvironmentObject private var external: ExternalTool
+    @EnvironmentObject private var search: WebSearch
     @EnvironmentObject private var connections: Connections
     @Environment(\.colorScheme) private var scheme
     @State private var newConnection = false
     @State private var deleteTarget: ModelEndpoint?
     @State private var deletionError: String?
 
-    private var ink: Color { ConnectionInk.tint(scheme) }
+    private var ink: Color { Ink.accent(scheme) }
+
+    private var summary: String {
+        guard let active = connections.active else {
+            return connections.endpoints.isEmpty ? "添加模型，配置搜索与工具" : "选择一条连接用于对话"
+        }
+        return "当前模型 · \(active.model)"
+    }
+
+    private func toolRow(_ title: String, icon: String, caption: String, enabled: Bool) -> some View {
+        HStack(spacing: 13) {
+            StudioGlyph(icon: icon, highlight: enabled)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.body.weight(.medium))
+                    .foregroundStyle(StudioPalette.title(scheme))
+                Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 2)
+            Text(enabled ? "已开启" : "关闭")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(enabled ? ink : Color.secondary)
+        }
+        .padding(.vertical, 7)
+    }
+
+    private var utilities: some View {
+        Section {
+            NavigationLink {
+                WebSearchSettings().toolbar(.visible, for: .navigationBar)
+            } label: {
+                toolRow("联网搜索", icon: "globe.asia.australia", caption: search.config.label,
+                        enabled: search.config.enabled)
+            }
+            NavigationLink {
+                ExternalToolView().toolbar(.visible, for: .navigationBar)
+            } label: {
+                toolRow("自定义 API 工具", icon: "bolt.horizontal", caption: "HTTPS  ·  POST  ·  JSON",
+                        enabled: external.config.enabled)
+            }
+        } header: {
+            StudioSectionTitle(title: "搜索与工具")
+        } footer: {
+            if !search.config.enabled {
+                Text("联网搜索已关闭。点「联网搜索」可以重新开启或更换搜索服务。")
+            } else if connections.active == nil {
+                Text("还没连接模型也可使用「先搜再答」，直接查看搜索结果。")
+            } else if connections.active?.toolsEnabled == false {
+                Text("当前模型已关闭工具调用。在对话页选择「先搜再答」仍可联网。")
+            } else {
+                Text("搜索方式可在对话页切换。各项工具权限由当前预设管理。")
+            }
+        }
+        .listRowBackground(StudioPalette.row(scheme))
+    }
+
+    @ViewBuilder
+    private var services: some View {
+        if connections.endpoints.isEmpty {
+            Section {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 13) {
+                        StudioGlyph(icon: "cpu")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("接入聊天模型").font(.headline).foregroundStyle(StudioPalette.title(scheme))
+                            Text("OpenAI 兼容  ·  Chat Completions").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("填写 API 地址与密钥后，可读取可用的模型列表，或手动指定模型。")
+                        .font(.subheadline).lineSpacing(4).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button { newConnection = true } label: {
+                        StudioPrimaryLabel(title: "添加连接", icon: "plus")
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.vertical, 12)
+                .listRowBackground(StudioPalette.row(scheme))
+            }
+        } else {
+            Section {
+                ForEach(connections.endpoints) { endpoint in
+                    endpointRow(endpoint)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) { deleteTarget = endpoint } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                }
+                Button { newConnection = true } label: {
+                    Label("添加连接", systemImage: "plus.circle")
+                        .font(.body.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                }
+            } header: {
+                StudioSectionTitle(title: "模型服务", detail: "\(connections.endpoints.count)")
+            } footer: {
+                Text("点圆圈切换模型，点名称编辑，左滑删除。")
+            }
+            .listRowBackground(StudioPalette.row(scheme))
+        }
+    }
 
     var body: some View {
         List {
-            if connections.endpoints.isEmpty {
-                intro
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-            } else {
-                Section {
-                    ForEach(connections.endpoints) { endpoint in
-                        endpointRow(endpoint)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) { deleteTarget = endpoint } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-                            }
-                    }
-                } header: {
-                    Text("我的模型服务")
-                } footer: {
-                    Text("轻点左侧圆圈切换当前连接。点名称编辑设置，向左滑动可删除。")
-                }
-            }
-
-            Section {
-                Button { newConnection = true } label: {
-                    Label("添加连接", systemImage: "plus.circle.fill")
-                        .font(.body.weight(.medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 4)
-                }
-            } footer: {
-                Text("支持 OpenAI 兼容的 Chat Completions 接口。每条连接的 API Key 单独保存在本机钥匙串。")
-            }
-            Section {
-                NavigationLink { ExternalToolView() } label: {
-                    HStack {
-                        Label("自定义 API 工具", systemImage: "bolt.horizontal.circle")
-                        Spacer()
-                        Text(external.config.enabled ? "开启" : "关闭")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-            } header: { Text("外部工具") } footer: {
-                Text("工具有独立地址和密钥。可在当前预设中选择自动、询问或关闭。")
-            }
+            StudioHeader(title: "连接", summary: summary, actionLabel: "添加连接",
+                         action: { newConnection = true })
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 3, bottom: 0, trailing: 3))
+            services
+            utilities
+            Label("API 密钥单独保存在本机钥匙串", systemImage: "lock.shield")
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(ConnectionBackdrop())
+        .background(StudioBackdrop())
         .navigationTitle("连接")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
         .tint(ink)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button { newConnection = true } label: {
-                    Image(systemName: "plus")
-                }
-                .accessibilityLabel("添加连接")
-            }
-        }
         .navigationDestination(isPresented: $newConnection) {
             ConnectionEditor(endpoint: ModelEndpoint(), isExisting: false, isActive: connections.active == nil)
         }
@@ -154,26 +305,6 @@ struct ConnectionsView: View {
         }
     }
 
-    private var intro: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: "network")
-                .font(.system(size: 32, weight: .light))
-                .foregroundStyle(ink)
-                .frame(width: 62, height: 62)
-                .background(ink.opacity(0.10), in: Circle())
-            Text("接入你喜欢的模型")
-                .font(.title2.weight(.semibold))
-            Text("填写服务地址和密钥，获取可用模型，或直接输入模型 ID。保存后就能从对话页开始。")
-                .foregroundStyle(.secondary)
-                .font(.subheadline)
-                .lineSpacing(4)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.top, 22)
-        .padding(.horizontal, 4)
-        .padding(.bottom, 4)
-    }
-
     private func endpointRow(_ endpoint: ModelEndpoint) -> some View {
         let isActive = endpoint.id == connections.activeID
         return HStack(spacing: 8) {
@@ -193,7 +324,7 @@ struct ConnectionsView: View {
             } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        Text(endpoint.name).font(.headline).lineLimit(2)
+                        Text(endpoint.name).font(.headline).lineLimit(2).foregroundStyle(StudioPalette.title(scheme))
                         if isActive {
                             Text("当前")
                                 .font(.caption2.weight(.medium))
@@ -255,7 +386,7 @@ private struct ConnectionEditor: View {
         self.isActive = isActive
     }
 
-    private var ink: Color { ConnectionInk.tint(scheme) }
+    private var ink: Color { Ink.accent(scheme) }
     private var busy: Bool { operation != nil }
 
     var body: some View {
@@ -266,9 +397,10 @@ private struct ConnectionEditor: View {
             testSection
         }
         .scrollContentBackground(.hidden)
-        .background(ConnectionBackdrop())
+        .background(StudioBackdrop())
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(isExisting ? "编辑连接" : "添加连接")
+        .toolbar(.visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .tint(ink)
         .toolbar {
@@ -304,9 +436,8 @@ private struct ConnectionEditor: View {
                 TextField("例如，主模型", text: $draft.name)
                     .multilineTextAlignment(.trailing)
             }
-            LabeledContent("接口协议", value: "OpenAI 兼容")
             VStack(alignment: .leading, spacing: 9) {
-                Text("API 地址").font(.subheadline.weight(.medium))
+                Label("API 地址", systemImage: "link").font(.subheadline.weight(.medium))
                 TextField("https://api.example.com/v1", text: $draft.baseURL)
                     .keyboardType(.URL)
                     .autocorrectionDisabled()
@@ -316,7 +447,7 @@ private struct ConnectionEditor: View {
             }
             .padding(.vertical, 4)
             VStack(alignment: .leading, spacing: 9) {
-                Text("API Key").font(.subheadline.weight(.medium))
+                Label("API Key", systemImage: "key").font(.subheadline.weight(.medium))
                 SecureField(isExisting ? "留空保留原密钥" : "输入密钥，本机可留空", text: $secret)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -332,8 +463,10 @@ private struct ConnectionEditor: View {
                 }
             }
             .padding(.vertical, 4)
+        } header: {
+            StudioSectionTitle(title: "模型服务")
         } footer: {
-            Text("填写服务根地址或完整聊天地址。外部服务使用 HTTPS，HTTP 仅限本机回环地址。更换地址后须重新指定密钥。")
+            Text("兼容 OpenAI 格式。请填写 HTTPS 根地址或完整聊天地址，HTTP 仅限本机。更换地址后需重新输入密钥。")
         }
     }
 
@@ -374,13 +507,13 @@ private struct ConnectionEditor: View {
 
     private var optionsSection: some View {
         Section {
-            Toggle("流式输出", isOn: $draft.stream)
-            Toggle("允许调用工具", isOn: $draft.toolsEnabled)
+            Toggle(isOn: $draft.stream) { Label("流式输出", systemImage: "text.alignleft") }
+            Toggle(isOn: $draft.toolsEnabled) { Label("允许调用工具", systemImage: "wrench") }
             if !isActive {
                 Toggle("保存后设为当前连接", isOn: $makeActive)
             }
         } footer: {
-            Text("开启工具调用后，可用工具由当前工作区和预设决定。")
+            Text("关闭工具调用后，模型不会自动搜索。你仍可在对话页选择「先搜再答」。")
         }
     }
 
@@ -396,11 +529,7 @@ private struct ConnectionEditor: View {
                 }
             } else {
                 Button { begin(.chat) } label: {
-                    Label("测试连接", systemImage: "bolt.horizontal.circle")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                        .background(ConnectionInk.jade, in: Capsule())
+                    StudioPrimaryLabel(title: "测试连接", icon: "bolt.horizontal.circle")
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(Color.clear)
@@ -507,9 +636,10 @@ private struct ConnectionModelPicker: View {
             }
         }
         .navigationTitle("选择模型")
+        .toolbar(.visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .scrollContentBackground(.hidden)
-        .background(ConnectionBackdrop())
+        .background(StudioBackdrop())
         .searchable(text: $filter, prompt: "搜索模型 ID")
     }
 }

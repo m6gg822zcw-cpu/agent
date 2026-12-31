@@ -29,6 +29,7 @@
         "default": "auto",
         "overrides": {
           "memory_save": "ask",
+          "web_search": "auto",
           "external_api": "ask"
         }
       },
@@ -69,6 +70,7 @@
         "default": "auto",
         "overrides": {
           "memory_save": "ask",
+          "web_search": "auto",
           "external_api": "ask"
         }
       },

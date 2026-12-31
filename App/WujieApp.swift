@@ -2,13 +2,11 @@ import SwiftUI
 import UIKit
 
 enum Ink {
-    static let jade = Color(red:0.045,green:0.35,blue:0.28)
-    static let deep = Color(red:0.025,green:0.20,blue:0.17)
-    static let paper = Color(red:0.979,green:0.973,blue:0.95)
-    static let night = Color(red:0.054,green:0.087,blue:0.086)
-    static let ruby = Color(red:0.72,green:0.22,blue:0.12)
+    static let paper = Color(red:0.966,green:0.966,blue:0.993)
+    static let night = Color(red:0.061,green:0.066,blue:0.118)
+    static let ruby = Color(red:0.84,green:0.22,blue:0.35)
     static func accent(_ scheme:ColorScheme) -> Color {
-        scheme == .dark ? Color(red:0.52,green:0.85,blue:0.74) : jade
+        scheme == .dark ? Color(red:0.75,green:0.72,blue:1.0) : StudioPalette.violet
     }
 }
 
@@ -19,6 +17,7 @@ struct WujieApp: App {
     @StateObject private var profiles = ProfileStore()
     @StateObject private var run = RunController()
     @StateObject private var external = ExternalTool()
+    @StateObject private var webSearch = WebSearch()
 
     var body: some Scene {
         WindowGroup {
@@ -28,6 +27,7 @@ struct WujieApp: App {
                 .environmentObject(profiles)
                 .environmentObject(external)
                 .environmentObject(run)
+                .environmentObject(webSearch)
         }
     }
 }
@@ -37,18 +37,57 @@ struct Home: View {
     @EnvironmentObject private var archive: Archive
     @EnvironmentObject private var run: RunController
     @Environment(\.colorScheme) private var scheme
+    @EnvironmentObject private var profiles: ProfileStore
     @State private var tab = 0
+    @State private var fileNotice: String?
+    @State private var received: Recipe?
+    @State private var loading = false
+
+    private func openDocument(_ url:URL) {
+        guard url.isFileURL else { return }
+        guard !loading, !run.busy else {
+            fileNotice = "请等待当前操作结束，再打开预设文件。"
+            return
+        }
+        loading = true
+        tab = 0
+        Task { @MainActor in
+            defer { loading = false }
+            do {
+                let id = try await profiles.importDocument(url)
+                received = profiles.recipe(id)
+            } catch {
+                fileNotice = error.localizedDescription
+            }
+        }
+    }
 
     var body: some View {
         TabView(selection: $tab) {
-            ChatRoom(tab: $tab).tabItem { Label("对话",systemImage:"bubble.left") }.tag(0)
-            NavigationStack { RunView() }.id(archive.selectedID).tabItem { Label("任务",systemImage:"checkmark.square") }.tag(1)
+            ChatRoom(tab: $tab).tabItem { Label("对话",systemImage:"bubble.left.and.bubble.right.fill") }.tag(0)
+            NavigationStack { RunView() }.id(archive.selectedID).tabItem { Label("任务",systemImage:"waveform.path.ecg") }.tag(1)
             NavigationStack { MemoryView().disabled(run.busy) }
                 .tabItem { Label("记忆",systemImage:"square.3.layers.3d") }.tag(2)
             NavigationStack { ConnectionsView().disabled(run.busy) }
-                .tabItem { Label("连接",systemImage:"network") }.tag(3)
+                .tabItem { Label("连接",systemImage:"slider.horizontal.3") }.tag(3)
         }
+        .onOpenURL(perform: openDocument)
+        .overlay {
+            if loading {
+                ProgressView("导入中").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius:20))
+            }
+        }
+        .alert("文件导入",isPresented:Binding(get:{ fileNotice != nil },set:{ if !$0 {fileNotice=nil} })) {
+            Button("好",role:.cancel){}
+        } message:{ Text(fileNotice ?? "") }
+        .alert("已导入预设",isPresented:Binding(get:{ received != nil },set:{ if !$0 {received=nil} }),presenting:received) { item in
+            Button("开始新对话"){ archive.newChat(profile:item.id) }.disabled(run.busy || archive.isReadOnly)
+            Button("稍后使用",role:.cancel){}
+        } message:{ item in Text(item.label) }
         .onChange(of:archive.selectedID) { id in run.clearIfNeeded(for:id) }
+        #if DEBUG && targetEnvironment(simulator)
+        .onAppear { if ProcessInfo.processInfo.arguments.contains("-WujieConnections") { tab=3 } }
+        #endif
         .tint(Ink.accent(scheme))
         .alert("允许调用工具？",isPresented:Binding(get:{run.confirmation != nil},set:{_ in})) {
             Button("拒绝",role:.cancel) { run.decide(false) }
@@ -58,7 +97,7 @@ struct Home: View {
 }
 
 private enum Panel: String, Identifiable {
-    case history, presets, pet, note
+    case history, presets, pet, note, search
     var id:String {rawValue}
 }
 
@@ -70,6 +109,9 @@ struct ChatRoom: View {
     @EnvironmentObject private var profiles:ProfileStore
     @EnvironmentObject private var connections:Connections
     @EnvironmentObject private var external:ExternalTool
+    @EnvironmentObject private var search:WebSearch
+    @AppStorage("home.art") private var artwork = "Wisteria"
+    @AppStorage("search.mode.v1") private var mode:SearchMode = .auto
     @Environment(\.colorScheme) private var scheme
     @FocusState private var typing:Bool
     @State private var panel:Panel?
@@ -83,14 +125,30 @@ struct ChatRoom: View {
     private var current:Conversation {archive.current}
     private var isCurrent:Bool { run.sessionID == current.id }
     private var welcome:Bool {current.messages.isEmpty && !typing}
-    private var jade:Color { Ink.accent(scheme) }
-    private var foreground:Color { welcome ? Ink.deep : jade }
-    private var dim:Bool { scheme == .dark && !welcome }
+    private var accent:Color { Ink.accent(scheme) }
+    private var ink:Color { StudioPalette.title(scheme) }
+    private var dim:Bool { scheme == .dark }
+    private var webPermission: String {
+        profiles.options(current.profile).permissions["web_search"] ?? profile?.bases["web_search"] ?? profile?.baseDefault ?? "off"
+    }
+    private var searchAvailable: Bool { search.config.enabled && webPermission != "off" }
+    private var modeTitle: String {
+        if !searchAvailable || mode == .off { return SearchMode.off.label }
+        if mode == .first { return connections.active == nil ? "直接搜索" : mode.label }
+        return connections.active?.toolsEnabled == true ? mode.label : "联网搜索"
+    }
+    private var placeholder: String {
+        if searchAvailable && mode == .first {
+            return connections.active == nil ? "输入关键词，直接查看网页" : "输入问题，先搜索再回答"
+        }
+        return "想聊点什么？"
+    }
     private var profile:Recipe? { profiles.recipe(current.profile) }
     private var typed:Bool { !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
     private var stage:String {
         guard isCurrent else {return "待机"}
         if run.busy {
+            if run.searching {return "搜索中"}
             if run.confirmation != nil {return "等待确认"}
             if !run.streamText.isEmpty {return "生成中"}
             if run.stage.contains("工具") || run.stage.contains("调用") {return "调用工具"}
@@ -106,12 +164,16 @@ struct ChatRoom: View {
     private func submit(preview:Bool) {
         guard typed && !run.busy else {return}
         typing = false
-        if !preview && connections.active == nil {
+        if !preview && mode == .first && !searchAvailable {
+            present(search.config.enabled ? .presets : .search)
+            return
+        }
+        if !preview && mode != .first && connections.active == nil {
             toast = "先添加模型连接，输入内容会保留"
             tab = 3
             return
         }
-        run.send(text,archive:archive,profiles:profiles,connections:connections,external:external,previewOnly:preview)
+        run.send(text,archive:archive,profiles:profiles,connections:connections,external:external,search:search,mode:mode,previewOnly:preview)
         if preview {tab = 1}
         else if run.busy {text = ""}
     }
@@ -135,13 +197,16 @@ struct ChatRoom: View {
             NavigationStack {
                 switch item {
                 case .history: ConversationList()
+                case .search:
+                    WebSearchSettings()
+                        .toolbar { ToolbarItem(placement:.cancellationAction) { Button("取消"){panel=nil} } }
                 case .presets: PresetsView()
                 case .pet:
                     CompanionSettings()
                         .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成"){panel=nil} } }
                 case .note: QuickMemory(initial:text)
                 }
-            }.tint(jade)
+            }.tint(accent)
         }
         .confirmationDialog("桌宠",isPresented:$petMenu,titleVisibility:.visible) {
             Button("切换形象与动作") {present(.pet)}.disabled(run.busy)
@@ -164,6 +229,18 @@ struct ChatRoom: View {
         .onAppear {
             if text.isEmpty, !run.busy, let line=current.messages.last,line.draft {text=line.text}
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("-WujieSearchSettings") { present(.search) }
+            if args.contains("-WujiePresets") { present(.presets) }
+            if args.contains("-WujieSearchCheck"), current.messages.isEmpty, connections.active == nil {
+                mode = .first
+                text = "SwiftUI"
+                submit(preview:false)
+            }
+        }
+        #endif
         .onChange(of:tab){ _ in typing=false }
         .task(id:toast) {
             guard toast != nil else{return}
@@ -172,83 +249,124 @@ struct ChatRoom: View {
     }
     private var backdrop:some View {
         GeometryReader { box in
-            ZStack {
+            let w = box.size.width
+            let h = min(box.size.height * 0.84, w * 1.32)
+            ZStack(alignment:.top) {
                 dim ? Ink.night : Ink.paper
-                Image("Waterside.jpg").resizable().scaledToFill()
-                    .frame(width:box.size.width,height:box.size.height,alignment:.center)
-                    .clipped()
-                    .opacity(welcome ? 1 : (dim ? 0.08 : 0.115))
+                if welcome && artwork != "Plain" {
+                    Image(artwork + ".jpg").resizable().scaledToFill()
+                        .frame(width:w,height:h,alignment:artwork == "Waterside" ? .center : .trailing)
+                        .clipped()
+                        .overlay(dim ? Ink.night.opacity(0.36) : Color.clear)
+                        .overlay(LinearGradient(colors:[dim ? Ink.night.opacity(0.8) : .white.opacity(0.4), .clear],
+                                                startPoint:.leading, endPoint:UnitPoint(x:0.64,y:0.5)))
+                        .mask(LinearGradient(stops:[.init(color:.black,location:0.69),.init(color:.clear,location:1)],
+                                             startPoint:.top,endPoint:.bottom))
+                } else {
+                    RadialGradient(colors:[accent.opacity(0.135),.clear],center:.topTrailing,startRadius:1,endRadius:360)
+                }
                 if welcome {
-                    LinearGradient(stops:[
-                        .init(color:Ink.paper.opacity(0.29),location:0),
-                        .init(color:.clear,location:0.28),
-                        .init(color:.clear,location:0.65),
-                        .init(color:Ink.paper.opacity(0.96),location:0.92)],
-                        startPoint:.top,endPoint:.bottom)
+                    RadialGradient(colors:[Color(red:0.70,green:0.73,blue:1).opacity(dim ? 0.08 : 0.20),.clear],
+                                   center:UnitPoint(x:0.15,y:0.81),startRadius:0,endRadius:w*0.80)
                 }
             }
-        }.ignoresSafeArea(edges:.top).allowsHitTesting(false)
+        }.ignoresSafeArea().allowsHitTesting(false)
     }
+
+    private func headerButton(_ icon:String,_ label:String,action:@escaping ()->Void)->some View {
+        Button(action:action) {
+            Image(systemName:icon).font(.system(size:17,weight:.medium))
+                .frame(width:39,height:39)
+                .background(.ultraThinMaterial,in:Circle())
+                .overlay(Circle().stroke(.white.opacity(dim ? 0.15 : 0.72),lineWidth:0.8))
+                .frame(width:46,height:46)
+        }.accessibilityLabel(label)
+    }
+
     private var header:some View {
-        HStack(spacing:6) {
-            Button {present(.history)} label: {
-                Image(systemName:"line.3.horizontal").frame(width:44,height:44)
-            }.accessibilityLabel("历史对话")
+        HStack(spacing:8) {
+            headerButton("line.3.horizontal","历史对话"){present(.history)}
             Spacer(minLength:4)
-            Button {present(.presets)} label:{
-                HStack(spacing:6) {
-                    Text(profile?.label ?? "预设已移除").lineLimit(1).font(.headline)
-                    Image(systemName:"chevron.down").font(.caption.bold())
-                }.frame(minHeight:44)
+            Button {present(.presets)} label: {
+                HStack(spacing:7) {
+                    Text(profile?.label ?? "预设已移除").lineLimit(1).font(.subheadline.weight(.semibold))
+                    Image(systemName:"chevron.down").font(.system(size:10,weight:.bold))
+                }
+                .padding(.horizontal,15).frame(height:36)
+                .background(.ultraThinMaterial,in:Capsule())
+                .overlay(Capsule().stroke(.white.opacity(dim ? 0.16 : 0.68),lineWidth:0.8))
+                .frame(minHeight:44)
             }
             Spacer(minLength:4)
-            Button {archive.newChat(profile:profile?.id ?? "blank")} label: {
-                Image(systemName:"square.and.pencil").frame(width:44,height:44)
-            }.disabled(archive.isReadOnly).accessibilityLabel("新对话")
+            headerButton("square.and.pencil","新对话"){archive.newChat(profile:profile?.id ?? "blank")}
+                .disabled(archive.isReadOnly)
         }
-        .font(.title3).foregroundStyle(foreground)
-        .padding(.horizontal,10).disabled(run.busy)
+        .buttonStyle(.plain).foregroundStyle(ink)
+        .padding(.horizontal,15).padding(.vertical,5).disabled(run.busy)
     }
     private var greeting:some View {
         GeometryReader { box in
-            if box.size.height>130 {
-                VStack(alignment:.leading,spacing:7) {
-                    HStack(alignment:.lastTextBaseline,spacing:5) {
-                        Text("无界").font(.custom("STSongti-SC-Bold",size:53)).tracking(2)
-                        Text("无\n界").font(.system(size:9,weight:.semibold,design:.serif))
-                            .foregroundColor(.white).padding(3).background(Ink.ruby,in:RoundedRectangle(cornerRadius:4))
-                            .accessibilityHidden(true)
+            if box.size.height > 126 {
+                VStack(alignment:.leading,spacing:0) {
+                    HStack(spacing:7) {
+                        Text("WUJIE").font(.system(size:11,weight:.semibold,design:.serif)).tracking(4)
+                        Rectangle().frame(width:24,height:0.7)
+                        Image(systemName:"sparkle").font(.system(size:9))
+                    }.foregroundStyle(accent).padding(.leading,4)
+                    Text("无界").font(.custom("STSongti-SC-Bold",fixedSize:box.size.height < 215 ? 42 : 55))
+                        .tracking(3).padding(.vertical,7)
+                    if box.size.height > 206 {
+                        Text("今天，想探索什么？")
+                            .font(.system(size:15,weight:.medium,design:.serif))
+                            .foregroundStyle(ink.opacity(0.81)).padding(.leading,2)
                     }
-                    Text("今天，想做点什么？").font(.system(.body,design:.serif).weight(.medium))
                 }
-                .foregroundColor(Ink.deep).shadow(color:.white.opacity(0.85),radius:4)
-                .padding(.leading,28).padding(.top,min(24,box.size.height*0.045))
+                .foregroundStyle(ink).shadow(color:(dim ? .black : Color.white).opacity(0.72),radius:5)
+                .padding(.leading,box.size.width*0.075)
+                .padding(.top,min(69,box.size.height*0.127))
             }
         }.allowsHitTesting(false)
     }
-    private func chip(_ title:String,_ icon:String,action:@escaping ()->Void)->some View {
+    private func quick(_ title:String,_ icon:String,_ color:Color,_ glow:Color,action:@escaping ()->Void)->some View {
         Button(action:action) {
-            Label(title,systemImage:icon)
-                .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
-                .frame(maxWidth:.infinity,minHeight:38)
-                .foregroundColor(Ink.deep)
-                .background(Color.white.opacity(0.79),in:Capsule())
-                .overlay(Capsule().stroke(.white.opacity(0.85)))
-        }
+            VStack(spacing:9) {
+                Image(systemName:icon).font(.system(size:22,weight:.medium))
+                    .symbolRenderingMode(.hierarchical).foregroundStyle(.white)
+                    .frame(width:46,height:46)
+                    .background(LinearGradient(colors:[glow,color],startPoint:.topLeading,endPoint:.bottomTrailing),
+                                in:RoundedRectangle(cornerRadius:16,style:.continuous))
+                    .overlay(RoundedRectangle(cornerRadius:16,style:.continuous).stroke(.white.opacity(0.46),lineWidth:1))
+                    .shadow(color:color.opacity(0.25),radius:8,y:4)
+                Text(title).font(.footnote.weight(.medium)).foregroundStyle(ink)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }.frame(maxWidth:.infinity).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
+
+    private func activateSearch() {
+        guard search.config.enabled else {present(.search);return}
+        guard webPermission != "off" else {present(.presets);return}
+        mode = .first
+        typing = true
+    }
+
     private var shortcuts:some View {
-        HStack(spacing:8) {
-            chip("写作","pencil.tip") {
-                if !typed {text="帮我写一段"}
-                typing=true
+        HStack(spacing:0) {
+            quick("联网搜索","globe.asia.australia.fill",Color(red:0.24,green:0.45,blue:0.93),Color(red:0.43,green:0.84,blue:1)) {
+                activateSearch()
             }
-            chip("角色扮演","theatermasks") {
+            quick("角色扮演","theatermasks.fill",StudioPalette.violet,Color(red:0.8,green:0.65,blue:1)) {
                 if current.profile=="blank" {archive.setProfile("roleplay",in:current.id)}
                 present(.presets)
             }
-            chip("记一笔","square.and.pencil") {present(.note)}
-        }
-        .padding(.horizontal,17).padding(.bottom,11).disabled(run.busy)
+            quick("灵感写作","pencil.tip",Color(red:0.86,green:0.36,blue:0.57),Color(red:1,green:0.72,blue:0.75)) {
+                if !typed {text="帮我写一段"}
+                typing=true
+            }
+            quick("记一笔","bookmark.fill",Color(red:0.15,green:0.62,blue:0.65),Color(red:0.57,green:0.86,blue:0.78)) {
+                present(.note)
+            }
+        }.padding(.horizontal,15).padding(.bottom,21).disabled(run.busy)
     }
     @ViewBuilder private var notice:some View {
         if let tip = archive.storageError ?? toast ?? (profile == nil ? "原预设已移除，请切换预设后再发送。" : nil) ?? (isCurrent ? run.issue : nil) {
@@ -262,43 +380,99 @@ struct ChatRoom: View {
                 .padding(.horizontal,13).padding(.bottom,6)
         }
     }
+    private var optionsMenu:some View {
+        Menu {
+            Button {submit(preview:true)} label:{Label("预览本轮请求",systemImage:"doc.text.magnifyingglass")}.disabled(!typed)
+            Button {present(.presets)} label:{Label("身份、预设与工具",systemImage:"slider.horizontal.3")}
+            Button {present(.pet)} label:{Label("桌宠设置",systemImage:"pawprint")}
+            Button {present(.note)} label:{Label("记一笔",systemImage:"bookmark")}
+            Picker("首页主题",selection:$artwork) {
+                Text("紫藤月下").tag("Wisteria")
+                Text("白狐水岸").tag("Waterside")
+                Text("素色").tag("Plain")
+            }.pickerStyle(.menu)
+        } label:{
+            Image(systemName:"plus").font(.system(size:17,weight:.medium))
+                .frame(width:33,height:33).foregroundStyle(ink.opacity(0.74))
+                .background(ink.opacity(0.06),in:Circle()).frame(minHeight:44)
+        }.disabled(run.busy).accessibilityLabel("更多操作")
+    }
+    private var searchMenu:some View {
+        Menu {
+            Section("联网搜索 · " + search.config.label) {
+                ForEach(SearchMode.allCases,id:\.self) { choice in
+                    Button {
+                        if choice == .first { activateSearch() }
+                        else if choice == .auto && !searchAvailable {present(search.config.enabled ? .presets : .search)}
+                        else { mode = choice }
+                    } label:{
+                        Label(choice == .auto ? "自动 · 由模型决定" : choice == .first ? "先搜再答 · 发送本条输入" : "关闭搜索",
+                              systemImage:mode == choice ? "checkmark" : (choice == .off ? "minus.circle" : "globe"))
+                    }
+                }
+            }
+            if webPermission == "off" {
+                Button("预设已禁用搜索 · 调整权限"){present(.presets)}
+            }
+            Button {present(.search)} label:{Label("搜索设置与测试",systemImage:"slider.horizontal.3")}
+        } label:{
+            HStack(spacing:4) {
+                Image(systemName:"globe").font(.system(size:14,weight:.medium))
+                Text(modeTitle).lineLimit(1)
+                Image(systemName:"chevron.down").font(.system(size:8,weight:.bold))
+            }
+            .font(.caption.weight(.semibold)).fixedSize()
+            .padding(.horizontal,9).frame(height:33)
+            .foregroundStyle(modeTitle == SearchMode.off.label ? Color.secondary : accent)
+            .background(accent.opacity(dim ? 0.15 : 0.095),in:Capsule()).frame(minHeight:44)
+        }.disabled(run.busy).accessibilityLabel("联网搜索，"+modeTitle)
+    }
     private var composer:some View {
-        VStack(spacing:7) {
-            TextField("输入消息或交代任务",text:$text,axis:.vertical)
-                .focused($typing).lineLimit(1...6)
-                .font(.body).padding(.horizontal,7).padding(.top,6)
-            HStack(spacing:12) {
-                Menu {
-                    Button {submit(preview:true)} label:{Label("预览本轮请求",systemImage:"doc.text.magnifyingglass")}.disabled(!typed)
-                    Button {present(.presets)} label:{Label("身份、预设与工具",systemImage:"slider.horizontal.3")}
-                    Button {present(.pet)} label:{Label("桌宠设置",systemImage:"pawprint")}
-                    Button {present(.note)} label:{Label("记一笔",systemImage:"bookmark")}
-                } label:{Image(systemName:"plus").font(.title3).frame(width:35,height:35).background(jade.opacity(0.06),in:Circle())}
-                    .disabled(run.busy).accessibilityLabel("更多操作")
-                Button {tab=3} label:{
-                    HStack(spacing:5) {
-                        Image(systemName:"slider.horizontal.3")
-                        Text(connections.active?.model ?? "连接模型").lineLimit(1).truncationMode(.middle)
-                    }.font(.footnote.weight(.medium))
-                }.disabled(run.busy)
+        VStack(spacing:10) {
+            TextField(placeholder,text:$text,axis:.vertical)
+                .focused($typing).lineLimit(1...5)
+                .foregroundStyle(ink).font(.body)
+                .padding(.horizontal,6).padding(.top,7)
+            if searchAvailable && mode == .first && typing {
+                Text("本条输入将发往 " + search.config.label)
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,6)
+            }
+            HStack(spacing:9) {
+                optionsMenu
+                searchMenu
+                if !run.busy {
+                    Button {tab=3} label:{
+                        HStack(spacing:4) {
+                            Image(systemName:"cube").font(.caption)
+                            Text(connections.active?.model ?? "连接模型").lineLimit(1).truncationMode(.middle)
+                                .minimumScaleFactor(0.8)
+                        }.font(.caption.weight(.medium)).foregroundStyle(ink.opacity(0.71))
+                            .frame(minHeight:44)
+                    }
+                }
                 Spacer(minLength:0)
                 if run.busy {
                     Button {tab=1} label:{ProgressView().controlSize(.small)}.accessibilityLabel("查看任务")
-                    Button {run.cancel()} label:{Image(systemName:"stop.fill").frame(width:38,height:38).foregroundColor(.white).background(Ink.ruby,in:Circle())}
+                    Button {run.cancel()} label:{Image(systemName:"stop.fill").frame(width:41,height:41).foregroundColor(.white).background(Ink.ruby,in:Circle())}
                         .accessibilityLabel("停止")
                 } else {
                     Button {submit(preview:false)} label:{
-                        Image(systemName:"arrow.up").font(.title3.bold()).frame(width:38,height:38)
-                            .foregroundColor(.white).background(Ink.jade,in:Circle())
+                        Image(systemName:"arrow.up").font(.system(size:20,weight:.bold))
+                            .frame(width:41,height:41).foregroundColor(.white)
+                            .background(StudioPalette.gradient,in:Circle())
+                            .shadow(color:StudioPalette.violet.opacity(0.27),radius:7,y:3)
                     }.disabled(!typed || profile==nil || archive.isReadOnly).accessibilityLabel("发送")
                 }
             }
         }
-        .foregroundColor(jade).padding(11)
-        .background(.regularMaterial,in:RoundedRectangle(cornerRadius:24,style:.continuous))
-        .overlay(RoundedRectangle(cornerRadius:24,style:.continuous).stroke(.white.opacity(0.42)))
-        .shadow(color:Ink.deep.opacity(0.08),radius:14,y:5)
-        .padding(.horizontal,12).padding(.bottom,12)
+        .buttonStyle(.plain).padding(.horizontal,13).padding(.top,10).padding(.bottom,9)
+        .background(StudioPalette.row(scheme),in:RoundedRectangle(cornerRadius:25,style:.continuous))
+        .overlay(RoundedRectangle(cornerRadius:25,style:.continuous)
+            .stroke(LinearGradient(colors:[.white.opacity(dim ? 0.16 : 1),accent.opacity(0.16)],
+                                   startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:1))
+        .shadow(color:StudioPalette.violet.opacity(dim ? 0.10 : 0.115),radius:18,y:6)
+        .padding(.horizontal,15).padding(.bottom,13)
     }
     private var transcript:some View {
         ScrollViewReader { proxy in
@@ -314,7 +488,18 @@ struct ChatRoom: View {
                         Text(run.streamText).lineSpacing(6).textSelection(.enabled)
                         if !run.busy {Text("未完成的片段 · 未写入历史").font(.caption).foregroundStyle(.secondary)}
                     }
-                    if run.busy { Button(run.stage+"  ›"){tab=1}.font(.footnote) }
+                    if isCurrent && !run.sources.isEmpty && (run.busy || run.retryText != nil) {
+                        SourceList(sources:run.sources)
+                    }
+                    if run.busy {
+                        Button {tab=1} label:{
+                            HStack(spacing:8) {
+                                Image(systemName:run.searching ? "globe" : "sparkles")
+                                Text(run.stage).lineLimit(1)
+                                Image(systemName:"chevron.right").font(.caption2)
+                            }.font(.footnote.weight(.medium)).foregroundStyle(accent)
+                        }
+                    }
                     Color.clear.frame(height:petEnabled && !typing ? CGFloat(petSize)+6 : 10).id("latest")
                 }.padding(.horizontal,19).padding(.top,15)
             }
@@ -322,6 +507,7 @@ struct ChatRoom: View {
             .onAppear {proxy.scrollTo("latest",anchor:.bottom)}
             .onChange(of:current.messages.count) { _ in proxy.scrollTo("latest",anchor:.bottom) }
             .onChange(of:run.streamText.count/48) { _ in proxy.scrollTo("latest",anchor:.bottom) }
+            .onChange(of:run.busy) { _ in proxy.scrollTo("latest",anchor:.bottom) }
             .onChange(of:typing) { _ in proxy.scrollTo("latest",anchor:.bottom) }
         }.id(current.id)
     }

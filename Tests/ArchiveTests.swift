@@ -1,10 +1,139 @@
 import Foundation
+import SQLite3
 import XCTest
 @testable import Wujie
 
 final class ArchiveTests: XCTestCase {
     private func temporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("WujieArchive-" + UUID().uuidString, isDirectory: true)
+    }
+
+    // The old database is built independently of Archive's current schema.
+    private func installLegacyArchive(at root: URL, chat: UUID, message: UUID, draft: Int = 1) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let path = root.appendingPathComponent("conversations.sqlite3").path
+        var db: OpaquePointer?
+        defer { sqlite3_close_v2(db) }
+        XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
+        let sql = """
+        CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, profile TEXT NOT NULL);
+        CREATE TABLE transcript (id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            role TEXT NOT NULL, body TEXT NOT NULL, draft INTEGER NOT NULL);
+        CREATE INDEX transcript_owner ON transcript(owner);
+        CREATE TABLE notes (id TEXT PRIMARY KEY, owner TEXT REFERENCES conversations(id) ON DELETE CASCADE,
+            anchor TEXT REFERENCES transcript(id), body TEXT NOT NULL, pinned INTEGER NOT NULL, changed REAL NOT NULL);
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO conversations VALUES ('\(chat.uuidString)','旧对话','roleplay');
+        INSERT INTO conversations VALUES ('\(UUID().uuidString)','另一个对话','blank');
+        INSERT INTO transcript VALUES ('\(message.uuidString)','\(chat.uuidString)','user','渡口',\(draft));
+        INSERT INTO notes VALUES ('\(UUID().uuidString)','\(chat.uuidString)','\(message.uuidString)','记得带伞',1,1234);
+        INSERT INTO settings VALUES ('selected','\(chat.uuidString)');
+        INSERT INTO settings VALUES ('autoMemory','0');
+        PRAGMA user_version = 1;
+        """
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+    }
+
+    private func scalar(_ root: URL, _ query: String) throws -> Int {
+        let path = root.appendingPathComponent("conversations.sqlite3").path
+        var db: OpaquePointer?
+        defer { sqlite3_close_v2(db) }
+        XCTAssertEqual(sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        var prepared: OpaquePointer?
+        defer { sqlite3_finalize(prepared) }
+        XCTAssertEqual(sqlite3_prepare_v2(db, query, -1, &prepared, nil), SQLITE_OK)
+        let statement = try XCTUnwrap(prepared)
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+        return Int(sqlite3_column_int64(statement, 0))
+    }
+
+    func testV1UpgradePreservesDraftMemoryAndSelectionThenStoresSourcesAtomically() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chat = UUID(), message = UUID()
+        try installLegacyArchive(at: root, chat: chat, message: message)
+        try await MainActor.run {
+            let archive = Archive(directory: root)
+            XCTAssertNil(archive.storageError)
+            XCTAssertEqual(archive.sessions.count, 2)
+            XCTAssertEqual(archive.selectedID, chat)
+            XCTAssertEqual(archive.current.profile, "roleplay")
+            XCTAssertEqual(archive.current.title, "旧对话")
+            XCTAssertFalse(archive.autoMemory)
+            XCTAssertEqual(archive.notes.first?.anchor, message)
+            XCTAssertEqual(archive.notes.first?.text, "记得带伞")
+            XCTAssertEqual(archive.notes.first?.pinned, true)
+            var user = try XCTUnwrap(archive.current.messages.last)
+            XCTAssertEqual(user, ChatLine(id: message, role: "user", text: "渡口", draft: true))
+            user.draft = false
+            let sources = [
+                WebSource(title: "甲", url: "https://example.org/1", snippet: "摘录\n带双引号 \"水\"", provider: "A"),
+                WebSource(title: "乙", url: "https://example.org/2", snippet: "稍后开放", provider: "B")
+            ]
+            let assistant = ChatLine(role: "assistant", text: "渡口在东侧。", sources: sources)
+            XCTAssertTrue(archive.commitTurn(user: user, assistant: assistant, memories: [], in: chat))
+            let reopened = Archive(directory: root)
+            XCTAssertEqual(reopened.current.messages, [user, assistant])
+            XCTAssertEqual(reopened.current.messages.last?.text, "渡口在东侧。")
+            XCTAssertEqual(reopened.current.messages.last?.sources, sources)
+            XCTAssertEqual(reopened.notes.map(\.text), ["记得带伞"])
+            XCTAssertFalse(reopened.autoMemory)
+        }
+        XCTAssertEqual(try scalar(root, "PRAGMA user_version"), 2)
+        XCTAssertEqual(try scalar(root, "SELECT COUNT(*) FROM transcript WHERE body='渡口在东侧。'"), 1)
+    }
+
+    func testFailedMigrationDoesNotModifyLegacySchema() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try installLegacyArchive(at: root, chat: UUID(), message: UUID(), draft: 7)
+        await MainActor.run {
+            let archive = Archive(directory: root)
+            XCTAssertTrue(archive.isReadOnly)
+            XCTAssertNotNil(archive.storageError)
+        }
+        XCTAssertEqual(try scalar(root, "PRAGMA user_version"), 1)
+        XCTAssertEqual(try scalar(root, "SELECT COUNT(*) FROM pragma_table_info('transcript') WHERE name='sources'"), 0)
+        XCTAssertEqual(try scalar(root, "SELECT COUNT(*) FROM transcript WHERE body='渡口'"), 1)
+    }
+
+    func testBranchCopiesSourcesIndependentlyAndDeletingChatRemovesThem() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await MainActor.run {
+            let archive = Archive(directory: root)
+            let chat = archive.selectedID
+            let link = WebSource(title: "渡口志", url: "https://example.org/view", snippet: "摘要", provider: "测试")
+            let answer = ChatLine(role: "assistant", text: "正文", sources: [link])
+            archive.append(answer, to: chat)
+            archive.append(ChatLine(role: "assistant", text: "更晚的回答", sources: [link]), to: chat)
+            archive.branch(at: answer.id)
+            let branch = archive.selectedID
+            archive.retryStorage()
+            XCTAssertNotEqual(chat, branch)
+            XCTAssertEqual(archive.current.messages.count, 1)
+            var copy = try XCTUnwrap(archive.current.messages.last)
+            XCTAssertNotEqual(copy.id, answer.id)
+            XCTAssertEqual(copy.sources, [link])
+            copy.sources = []
+            archive.update(copy, in: branch)
+            archive.retryStorage()
+            XCTAssertEqual(archive.current.messages.last?.sources, [])
+            archive.select(chat)
+            XCTAssertEqual(archive.current.messages.first, answer)
+            archive.deleteChat(chat)
+            archive.retryStorage()
+            XCTAssertNil(archive.storageError)
+            XCTAssertEqual(archive.current.messages, [copy])
+        }
+        XCTAssertEqual(try scalar(root, "SELECT COUNT(*) FROM transcript WHERE sources != '[]'"), 0)
+    }
+
+    func testDecodeLegacyLineWithoutSources() throws {
+        let id = UUID()
+        let data = Data(#"{"id":"\#(id.uuidString)","role":"assistant","text":"一段原文","draft":false}"#.utf8)
+        let line = try JSONDecoder().decode(ChatLine.self, from: data)
+        XCTAssertEqual(line, ChatLine(id: id, role: "assistant", text: "一段原文"))
     }
 
     func testRestartDedupEditAndDelete() async throws {
@@ -154,7 +283,8 @@ final class ArchiveTests: XCTestCase {
             db.append(pending, to: id)
             var user = pending
             user.draft = false
-            let answer = ChatLine(role: "assistant", text: "回复")
+            let link = WebSource(title: "渡口志", url: "https://example.org/view", snippet: "摘要", provider: "测试")
+            let answer = ChatLine(role: "assistant", text: "回复", sources: [link])
             // Cause a primary-key conflict only after the draft has been updated in SQL.
             let separate = Archive(directory: root)
             separate.newChat(profile: "blank")

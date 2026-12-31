@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: wujie-ios-26-main
+  group: wujie-ios-main
   cancel-in-progress: true
 jobs:
   device:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Wujie-iOS-unsigned
-          path: build/Wujie-1.0.0-b1-unsigned.ipa
+          path: build/Wujie-1.1.0-b2-unsigned.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -36,4 +36,33 @@ jobs:
           set -eo pipefail
           xcodebuild -project Wujie.xcodeproj -scheme Wujie -showdestinations > "$RUNNER_TEMP/targets.txt"
           phone=$(python3 -c 'import re,sys; print(next(m[1] for line in sys.stdin if "platform:iOS Simulator" in line and "name:iPhone" in line and "error:" not in line for m in [re.search(r"\bid:\s*([a-fA-F0-9-]{36})",line)] if m))' < "$RUNNER_TEMP/targets.txt")
+          echo "PHONE=$phone" >> "$GITHUB_ENV"
           xcodebuild -project Wujie.xcodeproj -scheme Wujie -destination "platform=iOS Simulator,id=$phone" -derivedDataPath "$PWD/build/Simulator" -parallel-testing-enabled NO test
+      - name: Capture iPhone screens on a clean simulator
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          app=com.wujie.indigoagent
+          xcrun simctl boot "$PHONE" 2>/dev/null || true
+          xcrun simctl bootstatus "$PHONE" -b
+          xcrun simctl uninstall "$PHONE" "$app" 2>/dev/null || true
+          xcrun simctl install "$PHONE" "$PWD/build/Simulator/Build/Products/Debug-iphonesimulator/Wujie.app"
+          xcrun simctl ui "$PHONE" appearance light
+          xcrun simctl status_bar "$PHONE" override --time 9:41 --batteryState charged --batteryLevel 100 || true
+          mkdir -p build/Screens
+          capture() {
+            xcrun simctl launch --terminate-running-process "$PHONE" "$app" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN "-Wujie$1"
+            sleep "$2"
+            xcrun simctl io "$PHONE" screenshot "build/Screens/Wujie-$1.png"
+          }
+          capture Home 4
+          capture Connections 3
+          capture SearchSettings 3
+          capture Presets 3
+          capture SearchCheck 14
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('build/Screens/*.png') != ''
+        with:
+          name: Wujie-Previews
+          path: build/Screens/*.png
+          retention-days: 14

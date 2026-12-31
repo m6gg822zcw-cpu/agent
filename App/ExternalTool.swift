@@ -249,8 +249,7 @@ struct ExternalToolView: View {
     @State private var issue: String?
 
     private var accent: Color {
-        scheme == .dark ? Color(red: 0.50, green: 0.84, blue: 0.75)
-                        : Color(red: 0.08, green: 0.36, blue: 0.31)
+        Ink.accent(scheme)
     }
 
     var body: some View {
@@ -328,8 +327,7 @@ struct ExternalToolView: View {
         .tint(accent)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
-        .background((scheme == .dark ? Color(red: 0.054, green: 0.087, blue: 0.086)
-                                      : Color(red: 0.977, green: 0.972, blue: 0.951)).ignoresSafeArea())
+        .background(StudioBackdrop())
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("保存") { save(reset: false) }.fontWeight(.semibold)

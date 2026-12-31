@@ -48,7 +48,7 @@ enum CompanionMotion: Int, CaseIterable {
         if status.contains("等待") || status.contains("确认") || status.contains("暂停") { return .waiting }
         if status.contains("完成") { return .jump }
         if status.contains("思考") || status.contains("审查") || status.contains("核对") { return .review }
-        if status.contains("调用") || status.contains("生成") || status.contains("执行") { return .work }
+        if status.contains("搜索") || status.contains("调用") || status.contains("生成") || status.contains("执行") { return .work }
         return .idle
     }
 }

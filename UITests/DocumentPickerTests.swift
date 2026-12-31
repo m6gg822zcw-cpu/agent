@@ -17,33 +17,26 @@ final class DocumentPickerTests: XCTestCase {
                                "-WujiePresets", "-WujiePickerCheck"]
         app.launch()
         let open = app.buttons["从文件导入"].firstMatch
-        XCTAssertTrue(open.waitForExistence(timeout:10))
+        XCTAssertTrue(open.waitForExistence(timeout:30))
         open.tap()
-        let candidate = app.descendants(matching:.any).matching(
-            NSPredicate(format:"label CONTAINS[c] %@", "WujieSample")
+        // The document provider is a remote UI. While it is loading, the
+        // accessibility tree can still contain hidden app views behind it.
+        // The test fixture sets the initial directory, so wait for the file
+        // cell itself, never an app title or a duplicate folder name.
+        let candidate = app.cells.matching(
+            NSPredicate(format:"identifier CONTAINS[c] %@ OR label CONTAINS[c] %@", "WujieSample", "WujieSample")
         ).firstMatch
-        if !candidate.waitForExistence(timeout:6) {
-            let browse = app.buttons.matching(NSPredicate(format:"label IN %@", ["Browse","浏览"])).firstMatch
-            if browse.exists { browse.tap() }
-            let local = app.descendants(matching:.any).matching(
-                NSPredicate(format:"label CONTAINS[c] 'On My iPhone' OR label CONTAINS '我的 iPhone'")
-            ).firstMatch
-            if local.waitForExistence(timeout:2) { local.tap() }
-            let folder = app.descendants(matching:.any).matching(
-                NSPredicate(format:"label BEGINSWITH '无界' OR label BEGINSWITH 'Wujie,'")
-            ).firstMatch
-            if folder.waitForExistence(timeout:2) { folder.tap() }
-        }
-        let found = candidate.waitForExistence(timeout:5)
+        let found = candidate.waitForExistence(timeout:60)
         evidence("picker")
         XCTAssertTrue(found)
         XCTAssertTrue(candidate.isEnabled)
+        XCTAssertTrue(candidate.isHittable)
         candidate.tap()
         let done = app.buttons["立即使用"].firstMatch
-        let success = done.waitForExistence(timeout:10)
+        let success = done.waitForExistence(timeout:30)
         evidence("import")
         XCTAssertTrue(success)
         done.tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS '导入' AND label CONTAINS '空白身份'")).firstMatch.waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS '导入' AND label CONTAINS '空白身份'")).firstMatch.waitForExistence(timeout:15))
     }
 }

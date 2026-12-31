@@ -45,7 +45,10 @@ struct Home: View {
 
     private func openDocument(_ url:URL) {
         guard url.isFileURL else { return }
-        guard !loading, !run.busy else {
+        guard !loading else { return }
+        fileNotice = nil
+        received = nil
+        guard !run.busy else {
             fileNotice = "请等待当前操作结束，再打开预设文件。"
             return
         }
@@ -59,6 +62,38 @@ struct Home: View {
             } catch {
                 fileNotice = error.localizedDescription
             }
+        }
+    }
+
+    // A system Open In request can arrive above a sheet or a tool prompt.
+    // Keep the receipt until the user has actually dismissed it.
+    @ViewBuilder private var documentResult:some View {
+        if !loading && (fileNotice != nil || received != nil) {
+            HStack(spacing:12) {
+                Image(systemName:fileNotice == nil ? "checkmark.circle.fill" : "exclamationmark.circle")
+                    .foregroundStyle(Ink.accent(scheme))
+                if let fileNotice { Text(fileNotice).font(.footnote) }
+                else if let item = received {
+                    VStack(alignment:.leading,spacing:3) {
+                        Text("已导入预设").font(.footnote.weight(.semibold))
+                        Text(item.label).font(.caption).lineLimit(2)
+                    }
+                    Spacer(minLength:1)
+                    Button("新对话"){
+                        archive.newChat(profile:item.id)
+                        received=nil
+                    }.font(.footnote.weight(.semibold)).disabled(run.busy || archive.isReadOnly)
+                }
+                Button {
+                    received=nil
+                    fileNotice=nil
+                } label: {
+                    Image(systemName:"xmark.circle.fill").frame(width:32,height:36)
+                }.foregroundStyle(.secondary).accessibilityLabel("关闭导入提示")
+            }.padding(.horizontal,15).padding(.vertical,12)
+                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
+                .shadow(color:.black.opacity(0.09),radius:10,y:5)
+                .padding(.horizontal,14)
         }
     }
 
@@ -77,13 +112,7 @@ struct Home: View {
                 ProgressView("导入中").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius:20))
             }
         }
-        .alert("文件导入",isPresented:Binding(get:{ fileNotice != nil },set:{ if !$0 {fileNotice=nil} })) {
-            Button("好",role:.cancel){}
-        } message:{ Text(fileNotice ?? "") }
-        .alert("已导入预设",isPresented:Binding(get:{ received != nil },set:{ if !$0 {received=nil} }),presenting:received) { item in
-            Button("开始新对话"){ archive.newChat(profile:item.id) }.disabled(run.busy || archive.isReadOnly)
-            Button("稍后使用",role:.cancel){}
-        } message:{ item in Text(item.label) }
+        .overlay(alignment:.top) { documentResult }
         .onChange(of:archive.selectedID) { id in run.clearIfNeeded(for:id) }
         #if DEBUG && targetEnvironment(simulator)
         .onAppear { if ProcessInfo.processInfo.arguments.contains("-WujieConnections") { tab=3 } }

@@ -66,3 +66,18 @@ jobs:
           name: Wujie-Previews
           path: build/Screens/*.png
           retention-days: 14
+      - name: Exercise Files selection through the iOS document picker
+        continue-on-error: true
+        run: |
+          bash Scripts/check-picker.sh "$PHONE"
+      - name: Collect picker screenshots
+        if: always() && hashFiles('build/PickerProject/Picker.xcresult/Info.plist') != ''
+        continue-on-error: true
+        run: |
+          xcrun xcresulttool export attachments --path build/PickerProject/Picker.xcresult --output-path build/PickerShots || true
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('build/PickerShots/*') != ''
+        with:
+          name: Wujie-Import-Test
+          path: build/PickerShots/*
+          retention-days: 14

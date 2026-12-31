@@ -53,7 +53,11 @@ enum PresetImport {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
             if values?.isUbiquitousItem == true, values?.ubiquitousItemDownloadingStatus == .notDownloaded {
-                try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+                do {
+                    try FileManager.default.startDownloadingUbiquitousItem(at: url)
+                } catch {
+                    throw UserProblem("iCloud 下载未能开始。请检查网络，在「文件」中先下载这份预设，或直接粘贴 JSON。")
+                }
             }
             let coordinator = NSFileCoordinator(filePresenter: nil)
             var issue: NSError?
@@ -109,13 +113,12 @@ enum PresetImport {
             throw UserProblem("无法解析 JSON。请检查内容是否完整，并使用 UTF-8 或 UTF-16 编码。")
         }
         if raw["schema"] as? String != "wujie.presets/1.1", raw["prompts"] is [Fields] {
-            guard let groups = raw["prompt_order"] as? [Fields],
-                  let first = groups.first(where: { $0["character_id"] != nil && $0["order"] is [Fields] }),
-                  let group = first["character_id"] else {
-                throw UserProblem("Tavo 预设缺少可用的 prompt_order。请导出包含提示词顺序的完整 JSON。")
-            }
             guard let blank, let profiles = try JSONIO.object(blank.source)["profiles"] as? [String: Fields],
-                  var profile = profiles["blank"] else { throw UserProblem("缺少空白模板。") }
+                  var profile = profiles["blank"],
+                  let slot = (profile["history"] as? Fields)?["slot"] as? String else {
+                throw UserProblem("缺少空白模板或聊天历史位置。")
+            }
+            let group = try prepareHistory(in: &raw, slot: slot)
             profile["source"] = "external"
             profile["orderId"] = group
             profile["styleCandidates"] = [String]()
@@ -129,6 +132,62 @@ enum PresetImport {
         let recipes = try decode(canonical, prefix: id + "/", blank: blank)
         let selected = recipes.first { $0.originalID == raw["activeProfile"] as? String } ?? recipes[0]
         return Batch(recipes: recipes, selectedID: selected.id)
+    }
+
+    // Tavo exports may omit the history marker or its row. Only normalize our
+    // private copy. The engine requires one enabled history row for the user turn.
+    private static func prepareHistory(in source: inout Fields, slot: String) throws -> Any {
+        guard var prompts = source["prompts"] as? [Fields],
+              var groups = source["prompt_order"] as? [Fields] else {
+            throw UserProblem("Tavo 预设缺少 prompt_order。请导出包含提示词顺序的完整 JSON。")
+        }
+        func isHistory(_ row: Fields) -> Bool { row["identifier"] as? String == slot }
+        let candidates = groups.indices.filter { index in
+            let group = groups[index]
+            return group["character_id"] != nil && !(group["character_id"] is NSNull) && group["order"] is [Fields]
+        }
+        // Prefer an explicitly active group. If any group records a disabled
+        // history, do not silently fall back to one where history is absent.
+        let withHistory = candidates.filter { index in
+            (groups[index]["order"] as? [Fields])?.contains(where: isHistory) == true
+        }
+        let active = withHistory.first { index in
+            (groups[index]["order"] as? [Fields])?.contains {
+                isHistory($0) && $0["enabled"] as? Bool == true
+            } == true
+        }
+        guard let index = active ?? withHistory.first ?? candidates.first,
+              let groupID = groups[index]["character_id"] as? NSObject,
+              var order = groups[index]["order"] as? [Fields] else {
+            throw UserProblem("Tavo 预设缺少可用的 prompt_order。请导出包含提示词顺序的完整 JSON。")
+        }
+        guard groups.filter({ groupID.isEqual($0["character_id"]) }).count == 1 else {
+            throw UserProblem("Tavo 预设有重复的顺序表编号。请保留一份要使用的顺序表后重试。")
+        }
+        let definitions = prompts.filter(isHistory)
+        let rows = order.filter(isHistory)
+        guard definitions.count <= 1, rows.count <= 1 else {
+            throw UserProblem("Tavo 预设存在重复的聊天历史槽。请只保留一个 \(slot)。")
+        }
+        guard definitions.first?["enabled"] as? Bool != false, rows.first?["enabled"] as? Bool != false else {
+            throw UserProblem("此 Tavo 预设明确关闭了聊天历史槽（\(slot)），无法传入当前消息。请在原预设中开启后再导入。")
+        }
+        if let definition = definitions.first {
+            guard definition["marker"] as? Bool == true else {
+                throw UserProblem("Tavo 预设中的 \(slot) 没有标记为聊天历史槽。请检查后重试。")
+            }
+        } else {
+            prompts.append(["identifier": slot, "marker": true])
+            source["prompts"] = prompts
+        }
+        if rows.isEmpty {
+            order.append(["identifier": slot, "enabled": true])
+            groups[index]["order"] = order
+            source["prompt_order"] = groups
+        } else if rows[0]["enabled"] as? Bool != true {
+            throw UserProblem("Tavo 预设中聊天历史槽的 enabled 必须为布尔值。")
+        }
+        return groupID
     }
 
     static func decode(_ data: Data, prefix: String, blank: Recipe?) throws -> [Recipe] {

@@ -16,8 +16,14 @@ private enum PresetEntry: String, Identifiable {
     var id: String { rawValue }
 }
 
+private enum PresetSelection {
+    case picked(URL)
+    case cancelled
+    case missingURL
+}
+
 private struct PresetDocumentPicker: UIViewControllerRepresentable {
-    let finish: (URL?) -> Void
+    let finish: (PresetSelection) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(finish: finish) }
 
@@ -28,20 +34,29 @@ private struct PresetDocumentPicker: UIViewControllerRepresentable {
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = false
         picker.shouldShowFileExtensions = true
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-WujiePickerCheck"),
+           let folder = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first,
+           let sample = Bundle.main.url(forResource:"Default",withExtension:"json") {
+            let file = folder.appendingPathComponent("WujieSample.json")
+            if !FileManager.default.fileExists(atPath:file.path) { try? FileManager.default.copyItem(at:sample,to:file) }
+            picker.directoryURL = folder
+        }
+        #endif
         return picker
     }
 
     func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let finish: (URL?) -> Void
-        init(finish: @escaping (URL?) -> Void) { self.finish = finish }
+        let finish: (PresetSelection) -> Void
+        init(finish: @escaping (PresetSelection) -> Void) { self.finish = finish }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            finish(urls.first)
+            finish(urls.first.map(PresetSelection.picked) ?? .missingURL)
         }
 
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(nil) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(.cancelled) }
     }
 }
 
@@ -94,7 +109,8 @@ struct PresetsView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     @State private var entry: PresetEntry?
-    @State private var pending: PresetImport.Input?
+    @State private var waitingForDismissal = false
+    @State private var pendingNotice: Result<Recipe, UserProblem>?
     @State private var pastedText = ""
     @State private var importing = false
     @State private var importError: String?
@@ -149,27 +165,39 @@ struct PresetsView: View {
         }
     }
 
+    private func presentImport(_ source: PresetEntry) {
+        guard !importing, entry == nil else { return }
+        waitingForDismissal = true
+        entry = source
+    }
+
     @ViewBuilder
-    private func importSheet(_ entry: PresetEntry) -> some View {
-        switch entry {
+    private func importSheet(_ source: PresetEntry) -> some View {
+        switch source {
         case .file:
-            PresetDocumentPicker { url in
-                pending = url.map(PresetImport.Input.document)
-                self.entry = nil
+            PresetDocumentPicker { selection in
+                entry = nil
+                switch selection {
+                case .picked(let url):
+                    processSelection(.document(url))
+                case .missingURL:
+                    report(.failure(UserProblem("文件服务没有返回文件。请下载到本机后重试，或直接粘贴 JSON。")))
+                case .cancelled:
+                    break
+                }
             }
         case .paste:
             PastePresetView(text: $pastedText) {
-                pending = .text(pastedText)
-                self.entry = nil
+                entry = nil
+                processSelection(.text(pastedText))
             }
         }
     }
 
-    // Wait until the picker has finished dismissing so that even a very fast
-    // import can present its success or recovery alert on the presets screen.
-    private func processSelection() {
-        guard let input = pending else { return }
-        pending = nil
+    // Start reading in the delegate. A provider can finish dismissing Files either
+    // before or after delivering its URL. Only alert presentation waits for dismissal.
+    private func processSelection(_ input: PresetImport.Input) {
+        guard !importing else { return }
         importing = true
         Task { @MainActor in
             defer { importing = false }
@@ -181,19 +209,38 @@ struct PresetsView: View {
                     id = try await store.importText(text)
                     pastedText = ""
                 }
-                imported = store.recipe(id)
+                guard let recipe = store.recipe(id) else {
+                    throw UserProblem("导入后未找到预设，请重新打开预设列表。")
+                }
+                report(.success(recipe))
             } catch {
-                importError = error.localizedDescription
+                report(.failure(UserProblem(error.localizedDescription)))
             }
+        }
+    }
+
+    private func report(_ notice: Result<Recipe, UserProblem>) {
+        guard !waitingForDismissal else { pendingNotice = notice; return }
+        switch notice {
+        case .success(let recipe): imported = recipe
+        case .failure(let problem): importError = problem.message
+        }
+    }
+
+    private func importSheetDismissed() {
+        waitingForDismissal = false
+        if let notice = pendingNotice {
+            pendingNotice = nil
+            report(notice)
         }
     }
 
     private var importButtons: some View {
         VStack(spacing: 6) {
-            Button { entry = .file } label: {
+            Button { presentImport(.file) } label: {
                 StudioPrimaryLabel(title: "从文件导入", icon: "square.and.arrow.down")
             }
-            Button { entry = .paste } label: {
+            Button { presentImport(.paste) } label: {
                 Label("粘贴 JSON", systemImage: "doc.on.clipboard")
                     .font(.subheadline.weight(.medium)).foregroundStyle(ink)
                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -353,7 +400,7 @@ struct PresetsView: View {
                     Button("关闭") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { entry = .file } label: {
+                    Button { presentImport(.file) } label: {
                         Image(systemName: "square.and.arrow.down")
                     }.accessibilityLabel("导入预设")
                 }
@@ -367,14 +414,14 @@ struct PresetsView: View {
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
                 }
             }
-            .sheet(item: $entry, onDismiss: processSelection) { source in
+            .sheet(item: $entry, onDismiss: importSheetDismissed) { source in
                 importSheet(source)
             }
             .alert("无法导入预设", isPresented: Binding(
                 get: { importError != nil }, set: { if !$0 { importError = nil } }
             )) {
-                Button("重新选择文件") { entry = .file }
-                Button("粘贴 JSON") { entry = .paste }
+                Button("重新选择文件") { presentImport(.file) }
+                Button("粘贴 JSON") { presentImport(.paste) }
                 Button("取消", role: .cancel) {}
             } message: {
                 Text(importError ?? "")

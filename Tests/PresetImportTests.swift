@@ -15,6 +15,14 @@ final class PresetImportTests: XCTestCase {
         return root
     }
 
+    private func messages(_ profile: Recipe) throws -> [[String: String]] {
+        let chat = Conversation(profile: profile.id, messages: [ChatLine(role: "user", text: "上条消息")])
+        let turn = try TurnBuilder.assemble(recipe: profile, settings: ProfileSettings(), chat: chat,
+                                            current: ChatLine(role: "user", text: "当前消息"),
+                                            memories: [], model: "local-test", stream: false, toolNames: [])
+        return try XCTUnwrap(JSONIO.object(turn.request)["messages"] as? [[String: String]])
+    }
+
     @MainActor
     func testUnknownExtensionAndUTF16RoundTripThroughStore() async throws {
         let root = try workspace()
@@ -28,6 +36,11 @@ final class PresetImportTests: XCTestCase {
         XCTAssertEqual(profile.originalID, "external")
         XCTAssertTrue(profile.hasSource)
         XCTAssertTrue(profile.label.contains("星夜"))
+        XCTAssertEqual(try messages(profile), [
+            ["role": "system", "content": "欢迎，旅人"],
+            ["role": "user", "content": "上条消息"],
+            ["role": "user", "content": "当前消息"]
+        ])
         XCTAssertEqual(profile.bases["web_search"], store.recipe("blank")?.bases["web_search"])
         XCTAssertTrue(try XCTUnwrap(String(data: profile.source, encoding: .utf8)).contains("欢迎，旅人"))
         XCTAssertEqual(try Data(contentsOf: source), original)
@@ -70,6 +83,55 @@ final class PresetImportTests: XCTestCase {
             let batch = try PresetImport.prepare(bytes, name: "临时", id: "demo", blank: blank)
             XCTAssertEqual(batch.selectedID, "demo/external")
         }
+    }
+
+    @MainActor
+    func testTavoUsesActiveGroupAndKeepsExplicitHistoryPosition() async throws {
+        let input = """
+        {"prompts":[{"identifier":"tail","role":"system","content":"尾注"},
+                    {"identifier":"chatHistory","marker":true}],
+         "prompt_order":[{"character_id":0,"order":[]},
+                         {"character_id":1,"order":[{"identifier":"chatHistory","enabled":true},
+                                                    {"identifier":"tail","enabled":true}]}]}
+        """
+        let store = ProfileStore(loadImports: false, directory: try workspace())
+        let id = try await store.importText(input)
+        let profile = try XCTUnwrap(store.recipe(id))
+        XCTAssertEqual(try messages(profile).compactMap { $0["content"] }, ["上条消息", "当前消息", "尾注"])
+    }
+
+    @MainActor
+    func testTavoMissingOnlyHistoryDefinitionOrOrder() async throws {
+        let store = ProfileStore(loadImports: false, directory: try workspace())
+        for input in [
+            #"{"prompts":[],"prompt_order":[{"character_id":1,"order":[{"identifier":"chatHistory","enabled":true}]}]}"#,
+            #"{"prompts":[{"identifier":"chatHistory","marker":true}],"prompt_order":[{"character_id":1,"order":[]}]}"#
+        ] {
+            let id = try await store.importText(input)
+            let profile = try XCTUnwrap(store.recipe(id))
+            XCTAssertEqual(try messages(profile).compactMap { $0["content"] }, ["上条消息", "当前消息"])
+        }
+    }
+
+    @MainActor
+    func testTavoDoesNotOverrideDisabledHistory() async throws {
+        let directory = try workspace()
+        let store = ProfileStore(loadImports: false, directory: directory)
+        let original = store.recipes.map(\.id)
+        for input in [
+            #"{"prompts":[],"prompt_order":[{"character_id":1,"order":[{"identifier":"chatHistory","enabled":false}]}]}"#,
+            #"{"prompts":[{"identifier":"chatHistory","marker":true,"enabled":false}],"prompt_order":[{"character_id":1,"order":[]}]}"#
+        ] {
+            do {
+                _ = try await store.importText(input)
+                XCTFail("An explicitly disabled history was overwritten")
+            } catch let error as UserProblem {
+                XCTAssertTrue(error.message.contains("关闭"))
+                XCTAssertTrue(error.message.contains("chatHistory"))
+            }
+        }
+        XCTAssertEqual(store.recipes.map(\.id), original)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
     @MainActor

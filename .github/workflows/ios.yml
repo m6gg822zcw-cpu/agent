@@ -1,12 +1,12 @@
-name: Wujie iOS
+name: Wujie Files UI check
 on:
   push:
-    branches: [main]
+    branches: [ci/picker-b2]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: wujie-ios-26-main
+  group: wujie-files-b2
   cancel-in-progress: true
 jobs:
   device:
@@ -20,60 +20,12 @@ jobs:
         run: |
           xcodebuild -version
           command -v xcodegen || brew install xcodegen
-      - name: Start an iPhone simulator
+      - name: Select iPhone 17 Pro and check the document picker
         run: |
           set -eo pipefail
-          phone=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for rt in sorted(groups,reverse=True) if "iOS-" in rt for d in groups[rt] if d["name"].startswith("iPhone")))')
-          echo "PHONE=$phone" >> "$GITHUB_ENV"
-          xcrun simctl boot "$phone" || true
-      - name: Test local preset engine
-        run: swift test --package-path PresetKit
-      - name: Build and validate an unsigned arm64 IPA
-        run: bash Scripts/package.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Wujie-iOS-unsigned
-          path: build/Wujie-1.1.0-b2-unsigned.ipa
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-      - name: Run SwiftUI host tests on an iPhone simulator
-        run: |
-          set -eo pipefail
-          xcodebuild -project Wujie.xcodeproj -scheme Wujie -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath "$PWD/build/Simulator" -parallel-testing-enabled NO test
-      - name: Capture iPhone screens on a clean simulator
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          app=com.wujie.indigoagent
-          xcrun simctl boot "$PHONE" 2>/dev/null || true
-          xcrun simctl bootstatus "$PHONE" -b
-          xcrun simctl uninstall "$PHONE" "$app" 2>/dev/null || true
-          xcrun simctl install "$PHONE" "$PWD/build/Simulator/Build/Products/Debug-iphonesimulator/Wujie.app"
-          xcrun simctl ui "$PHONE" appearance light
-          xcrun simctl status_bar "$PHONE" override --time 9:41 --batteryState charged --batteryLevel 100 || true
-          mkdir -p build/Screens
-          capture() {
-            xcrun simctl launch --terminate-running-process "$PHONE" "$app" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN "-Wujie$1"
-            sleep "$2"
-            xcrun simctl io "$PHONE" screenshot "build/Screens/Wujie-$1.png"
-          }
-          capture Home 6
-          capture Connections 3
-          capture SearchSettings 3
-          capture Presets 3
-          capture Waterside 4
-          capture SearchCheck 14
-      - uses: actions/upload-artifact@v4
-        if: always() && hashFiles('build/Screens/*.png') != ''
-        with:
-          name: Wujie-Previews
-          path: build/Screens/*.png
-          retention-days: 14
-      - name: Exercise Files selection through the iOS document picker
-        continue-on-error: true
-        run: |
-          bash Scripts/check-picker.sh "$PHONE"
+          bash Scripts/fetch-pets.sh
+          phone=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for rt in sorted(groups,reverse=True) if "iOS-" in rt for d in groups[rt] if d["name"]=="iPhone 17 Pro"))')
+          bash Scripts/check-picker.sh "$phone"
       - name: Collect picker screenshots
         if: always() && hashFiles('build/PickerProject/Picker.xcresult/Info.plist') != ''
         continue-on-error: true

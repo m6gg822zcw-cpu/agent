@@ -1,0 +1,66 @@
+name: Publish verified Wujie 1.1.0 Build 2
+on:
+  push:
+    branches: [publish/wujie-1.1.0-b2]
+    paths: ['.github/workflows/publish-wujie-b2.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency: publish-wujie-b2
+jobs:
+  publish:
+    if: github.repository == 'm6gg822zcw-cpu/agent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_REPO: m6gg822zcw-cpu/agent
+      SOURCE: be31425126fdd31bfc180977fa2c91c6db2a9095
+      TAG: v1.1.0-b2
+      SHA256: 23152e00e0bc4bf04049b67ccb7634bfd6485b2cd568d7b5d36b87ddb36f74f6
+    steps:
+      - name: Fetch the original tested iPhone build and verify both hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/artifacts/18297641855/zip" > original.zip
+          echo "e429c3f58044edda4eb34312fec35cc7aace19e6b66acffc9ba81fe300c1d578  original.zip" | sha256sum -c -
+          unzip -p original.zip Wujie-1.1.0-b2-unsigned.ipa > WJ02.ipa
+          echo "$SHA256  WJ02.ipa" | sha256sum -c -
+          unzip -tq WJ02.ipa
+      - name: Publish the unsigned IPA without replacing existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > release.md <<'NOTES'
+          **无界 iOS 1.1.0 · Build 2**
+
+          请从下方 Assets 下载 **WJ02.ipa**。适用于 iOS 16.0 及以上，安装前需要自行签名。
+
+          - 新增联网搜索，支持自动、先搜再答和关闭。首页可直接查网页，无需模型或额外密钥。搜索词会发送至选定服务，接入模型后可结合网页摘要回答。
+          - 新增紫藤月下、白狐水岸与素色三种主题，重做对话、记忆、连接、预设界面。网页来源随对话保存。
+          - 修复预设文件选择与读取问题。点顶部身份 → 从文件导入，或直接粘贴 JSON。支持无界 1.1 和含 prompt_order 的 Tavo 预设。
+          - 保留空白身份、自定义 API、本地记忆与可选桌宠。个人预设请安装后自行导入。
+
+          桌宠美术由 ZipZipPipe 创作，DeepSeek 鲸鱼原设来自上善。仅限非商业使用，DeepSeek 相关美术遵循 CC BY-NC-SA 4.0。请保留署名并遵守[素材使用条件](https://github.com/savanna0425/llm-pet/blob/fdd821feb49b294ea8abe42c9cf41e6c52e3aacf/NOTICE.md)。
+
+          [原始构建及测试记录](https://github.com/m6gg822zcw-cpu/agent/actions/runs/52886444503)
+
+          SHA-256
+          23152e00e0bc4bf04049b67ccb7634bfd6485b2cd568d7b5d36b87ddb36f74f6
+          NOTES
+          if ! gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" WJ02.ipa --repo "$GH_REPO" --target "$SOURCE" --title "无界 iOS 1.1.0 · Build 2（未签名）" --notes-file release.md
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.sha')" = "$SOURCE"
+          gh release view "$TAG" --repo "$GH_REPO" --json url,assets,isDraft
+      - name: Verify anonymous download against the original IPA
+        run: |
+          set -euo pipefail
+          url="https://github.com/$GH_REPO/releases/download/$TAG/WJ02.ipa"
+          curl --fail --silent --show-error --location --proto '=https' --retry 6 --retry-all-errors --retry-delay 4 -o public.ipa "$url"
+          echo "$SHA256  public.ipa" | sha256sum -c -
+          cmp WJ02.ipa public.ipa
+          echo "Verified public download $url"
+          sha256sum public.ipa

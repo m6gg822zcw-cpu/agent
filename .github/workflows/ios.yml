@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: wujie-ios-main
+  group: wujie-ios-26-main
   cancel-in-progress: true
 jobs:
   device:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -20,6 +20,12 @@ jobs:
         run: |
           xcodebuild -version
           command -v xcodegen || brew install xcodegen
+      - name: Start an iPhone simulator
+        run: |
+          set -eo pipefail
+          phone=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for rt in sorted(groups,reverse=True) if "iOS-" in rt for d in groups[rt] if d["name"].startswith("iPhone")))')
+          echo "PHONE=$phone" >> "$GITHUB_ENV"
+          xcrun simctl boot "$phone" || true
       - name: Test local preset engine
         run: swift test --package-path PresetKit
       - name: Build and validate an unsigned arm64 IPA
@@ -34,10 +40,7 @@ jobs:
       - name: Run SwiftUI host tests on an iPhone simulator
         run: |
           set -eo pipefail
-          xcodebuild -project Wujie.xcodeproj -scheme Wujie -showdestinations > "$RUNNER_TEMP/targets.txt"
-          phone=$(python3 -c 'import re,sys; print(next(m[1] for line in sys.stdin if "platform:iOS Simulator" in line and "name:iPhone" in line and "error:" not in line for m in [re.search(r"\bid:\s*([a-fA-F0-9-]{36})",line)] if m))' < "$RUNNER_TEMP/targets.txt")
-          echo "PHONE=$phone" >> "$GITHUB_ENV"
-          xcodebuild -project Wujie.xcodeproj -scheme Wujie -destination "platform=iOS Simulator,id=$phone" -derivedDataPath "$PWD/build/Simulator" -parallel-testing-enabled NO test
+          xcodebuild -project Wujie.xcodeproj -scheme Wujie -destination "platform=iOS Simulator,id=$PHONE" -derivedDataPath "$PWD/build/Simulator" -parallel-testing-enabled NO test
       - name: Capture iPhone screens on a clean simulator
         continue-on-error: true
         run: |
@@ -55,10 +58,11 @@ jobs:
             sleep "$2"
             xcrun simctl io "$PHONE" screenshot "build/Screens/Wujie-$1.png"
           }
-          capture Home 4
+          capture Home 6
           capture Connections 3
           capture SearchSettings 3
           capture Presets 3
+          capture Waterside 4
           capture SearchCheck 14
       - uses: actions/upload-artifact@v4
         if: always() && hashFiles('build/Screens/*.png') != ''

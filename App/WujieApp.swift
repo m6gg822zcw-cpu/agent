@@ -10,6 +10,15 @@ enum Ink {
     }
 }
 
+enum HomeIllustration {
+    static let wisteria = load("Wisteria")
+    static let waterside = load("Waterside")
+    private static func load(_ name:String) -> UIImage? {
+        guard let url = Bundle.main.url(forResource:name,withExtension:"jpg") else {return nil}
+        return UIImage(contentsOfFile:url.path)
+    }
+}
+
 @main @MainActor
 struct WujieApp: App {
     @StateObject private var archive = Archive()
@@ -261,6 +270,7 @@ struct ChatRoom: View {
         #if DEBUG && targetEnvironment(simulator)
         .task {
             let args = ProcessInfo.processInfo.arguments
+            if args.contains("-WujieWaterside") {artwork="Waterside"}
             if args.contains("-WujieSearchSettings") { present(.search) }
             if args.contains("-WujiePresets") { present(.presets) }
             if args.contains("-WujieSearchCheck"), current.messages.isEmpty, connections.active == nil {
@@ -279,18 +289,24 @@ struct ChatRoom: View {
     private var backdrop:some View {
         GeometryReader { box in
             let w = box.size.width
-            let h = min(box.size.height * 0.84, w * 1.32)
+            let h = min(box.size.height * 0.83, w * 1.33)
+            let base = dim ? Ink.night : Ink.paper
             ZStack(alignment:.top) {
-                dim ? Ink.night : Ink.paper
-                if welcome && artwork != "Plain" {
-                    Image(artwork + ".jpg").resizable().scaledToFill()
+                base
+                if welcome && artwork != "Plain",
+                   let art = artwork == "Waterside" ? HomeIllustration.waterside : HomeIllustration.wisteria {
+                    Image(uiImage:art).renderingMode(.original).resizable()
+                        .aspectRatio(contentMode:.fill)
                         .frame(width:w,height:h,alignment:artwork == "Waterside" ? .center : .trailing)
                         .clipped()
-                        .overlay(dim ? Ink.night.opacity(0.36) : Color.clear)
-                        .overlay(LinearGradient(colors:[dim ? Ink.night.opacity(0.8) : .white.opacity(0.4), .clear],
-                                                startPoint:.leading, endPoint:UnitPoint(x:0.64,y:0.5)))
-                        .mask(LinearGradient(stops:[.init(color:.black,location:0.69),.init(color:.clear,location:1)],
-                                             startPoint:.top,endPoint:.bottom))
+                        .overlay(dim ? Ink.night.opacity(0.34) : Color.clear)
+                        .overlay(LinearGradient(colors:[dim ? Ink.night.opacity(0.83) : .white.opacity(0.24), .clear],
+                                                startPoint:.leading,endPoint:UnitPoint(x:0.65,y:0.5)))
+                        .overlay(LinearGradient(stops:[
+                            .init(color:base.opacity(0),location:0),
+                            .init(color:base.opacity(0),location:0.69),
+                            .init(color:base,location:1)],
+                            startPoint:.top,endPoint:.bottom))
                 } else {
                     RadialGradient(colors:[accent.opacity(0.135),.clear],center:.topTrailing,startRadius:1,endRadius:360)
                 }
@@ -506,7 +522,7 @@ struct ChatRoom: View {
     private var transcript:some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment:.leading,spacing:17) {
+                LazyVStack(alignment:.leading,spacing:13) {
                     ForEach(current.messages) { line in
                         MessageView(line:line,isRunning:run.busy,onRemember:{
                             toast=archive.remember(line.text,in:current.id)
@@ -530,13 +546,18 @@ struct ChatRoom: View {
                         }
                     }
                     Color.clear.frame(height:petEnabled && !typing ? CGFloat(petSize)+6 : 10).id("latest")
-                }.padding(.horizontal,19).padding(.top,15)
+                }.padding(.horizontal,19).padding(.top,9)
             }
             .scrollDismissesKeyboard(.interactively)
             .onAppear {proxy.scrollTo("latest",anchor:.bottom)}
             .onChange(of:current.messages.count) { _ in proxy.scrollTo("latest",anchor:.bottom) }
             .onChange(of:run.streamText.count/48) { _ in proxy.scrollTo("latest",anchor:.bottom) }
-            .onChange(of:run.busy) { _ in proxy.scrollTo("latest",anchor:.bottom) }
+            .onChange(of:run.busy) { busy in
+                if !busy, !typing, current.messages.last?.sources.isEmpty == false,
+                   let question = current.messages.dropLast().last, question.role == "user" {
+                    proxy.scrollTo(question.id,anchor:.top)
+                } else { proxy.scrollTo("latest",anchor:.bottom) }
+            }
             .onChange(of:typing) { _ in proxy.scrollTo("latest",anchor:.bottom) }
         }.id(current.id)
     }
